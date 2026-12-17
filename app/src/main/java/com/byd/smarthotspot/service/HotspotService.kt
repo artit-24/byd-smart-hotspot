@@ -45,6 +45,7 @@ class HotspotService : Service() {
         const val ACTION_TOGGLE_BT = "com.byd.smarthotspot.TOGGLE_BT"
         const val ACTION_TOGGLE_WIFI = "com.byd.smarthotspot.TOGGLE_WIFI"
         const val ACTION_RESET_USAGE = "com.byd.smarthotspot.RESET_USAGE"
+        const val ACTION_DISCONNECT_CLIENTS = "com.byd.smarthotspot.DISCONNECT_CLIENTS"
         const val ACTION_STOP_SERVICE = "com.byd.smarthotspot.STOP_SERVICE"
 
         private fun sendAction(context: Context, action: String) {
@@ -63,6 +64,7 @@ class HotspotService : Service() {
         fun toggleBluetooth(context: Context) = sendAction(context, ACTION_TOGGLE_BT)
         fun toggleSystemWifi(context: Context) = sendAction(context, ACTION_TOGGLE_WIFI)
         fun resetUsage(context: Context) = sendAction(context, ACTION_RESET_USAGE)
+        fun disconnectClients(context: Context) = sendAction(context, ACTION_DISCONNECT_CLIENTS)
 
         fun stop(context: Context) {
             context.stopService(Intent(context, HotspotService::class.java))
@@ -82,6 +84,7 @@ class HotspotService : Service() {
             ACTION_TOGGLE_HOTSPOT -> performToggleHotspot()
             ACTION_TOGGLE_BT -> performToggleBluetooth()
             ACTION_TOGGLE_WIFI -> performToggleWifi()
+            ACTION_DISCONNECT_CLIENTS -> performDisconnectClients()
             ACTION_RESET_USAGE -> {
                 lastRxBytes = -1L
                 lastTxBytes = -1L
@@ -94,6 +97,28 @@ class HotspotService : Service() {
         }
         updateNotification()
         return START_STICKY
+    }
+
+    private fun performDisconnectClients() {
+        val current = HotspotStore.state.value
+        if (current.isTogglingHotspot || !current.isHotspotOn) return
+        HotspotStore.update {
+            it.copy(
+                isTogglingHotspot = true,
+                lastStatusMessage = "กำลังตัดการเชื่อมต่ออุปกรณ์ทั้งหมด..."
+            )
+        }
+        scope.launch {
+            try {
+                toggleWifiDirectHotspot(current, false)
+                delay(400L)
+                toggleWifiDirectHotspot(HotspotStore.state.value, true)
+                HotspotStore.update { it.copy(lastStatusMessage = "ตัดการเชื่อมต่ออุปกรณ์เดิมแล้ว") }
+            } finally {
+                HotspotStore.update { it.copy(isTogglingHotspot = false) }
+                updateNotification()
+            }
+        }
     }
 
     private fun performToggleBluetooth() {
@@ -215,7 +240,7 @@ class HotspotService : Service() {
                 var tetherNote = ""
                 if (AdbHotspotBridge.isConnected()) {
                     val (tOk, tOut) = AdbHotspotBridge.tetherInterface(this@HotspotService, p2pIface, true)
-                    tetherNote = if (tOk) " • ผูกเน็ตซิม ($p2pIface) สำเร็จ" else " • $tOut"
+                    tetherNote = if (tOk) " • ผูกเน็ตซิม ($p2pIface) สำเร็จ ($tOut)" else " • $tOut"
                 }
 
                 lastRxBytes = -1L
@@ -230,7 +255,7 @@ class HotspotService : Service() {
                         liveDirectPassword = res.passphrase.ifBlank { passToUse },
                         p2pInterface = p2pIface,
                         lastDirectError = "${res.errorDetail}$tetherNote",
-                        lastStatusMessage = "พร้อมสแกน QR (${res.networkName})$tetherNote",
+                        lastStatusMessage = "พร้อมสแกน QR (${res.networkName})",
                         adbLog = "Wi-Fi Direct: ${res.networkName} ($p2pIface)$tetherNote"
                     )
                 }
@@ -288,7 +313,6 @@ class HotspotService : Service() {
                 tickCounter++
                 val s = HotspotStore.state.value
 
-                // Local Android API radio sync every 5s (zero ADB traffic!)
                 if (tickCounter % 5 == 0) {
                     val (btOn, wifiOn) = AdbHotspotBridge.queryLocalRadioStates(this@HotspotService)
                     if (btOn != s.isBluetoothOn || wifiOn != s.isSystemWifiOn) {
@@ -298,7 +322,6 @@ class HotspotService : Service() {
 
                 if (!s.isHotspotOn || s.isTogglingHotspot) continue
 
-                // Read live Download/Upload speed locally every 2s on p2p0 / active p2p interface
                 if (tickCounter % 2 == 0) {
                     val activeIface = s.p2pInterface.ifBlank { "p2p0" }
                     val sample = AdbHotspotBridge.readInterfaceRxTxFast(
@@ -311,7 +334,6 @@ class HotspotService : Service() {
                         val (rx, tx) = sample
                         if (lastRxBytes >= 0L && lastTxBytes >= 0L && now > lastSampleMs) {
                             val elapsedSec = ((now - lastSampleMs) / 1000.0).coerceAtLeast(0.5)
-                            // Car txBytes = phone download; car rxBytes = phone upload
                             val dDown = (tx - lastTxBytes).coerceAtLeast(0L)
                             val dUp = (rx - lastRxBytes).coerceAtLeast(0L)
                             val downBps = (dDown / elapsedSec).toLong()
@@ -331,7 +353,6 @@ class HotspotService : Service() {
                     }
                 }
 
-                // Poll real ARP clients every 15s
                 if (tickCounter % 15 == 0 && s.isAdbConnected) {
                     val found = AdbHotspotBridge.getConnectedClients(this@HotspotService)
                     if (found != s.clients) {

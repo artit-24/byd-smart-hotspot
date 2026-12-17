@@ -142,9 +142,6 @@ object AdbHotspotBridge {
         }
     }
 
-    /**
-     * Fast local check using Android APIs (zero ADB traffic, zero lag).
-     */
     fun queryLocalRadioStates(context: Context): Pair<Boolean, Boolean> {
         val btOn = runCatching {
             @Suppress("DEPRECATION")
@@ -180,9 +177,6 @@ object AdbHotspotBridge {
         }.getOrDefault(emptyList())
     }
 
-    /**
-     * Fast local /proc/net/dev reader (zero ADB traffic!). Falls back to ADB only if SELinux blocks local read.
-     */
     fun readInterfaceRxTxFast(context: Context, iface: String, allowAdbFallback: Boolean = false): Pair<Long, Long>? {
         if (iface.isBlank()) return null
         val local = runCatching {
@@ -240,9 +234,6 @@ object AdbHotspotBridge {
         return cmdOk to if (enable) "เปิด Wi-Fi ของรถแล้ว" else "ปิด Wi-Fi ของรถแล้ว"
     }
 
-    /**
-     * Matches both p2p0 and p2p-wlan0-0 style interfaces.
-     */
     fun findP2pInterface(context: Context): String? {
         if (cachedDadb == null) return null
         val (ok, out) = runAdbShell(context, "ip -o link show | grep -oE 'p2p[0-9a-zA-Z_-]*' | head -n 1")
@@ -265,7 +256,7 @@ object AdbHotspotBridge {
             context,
             "CLASSPATH='$apkPath' app_process /system/bin com.byd.smarthotspot.shell.TetherRunner $action '$iface'"
         )
-        return (cmdOk && out.contains("OK:")) to out
+        return (cmdOk && out.contains("OK")) to out
     }
 
     fun isConnected(): Boolean = cachedDadb != null
@@ -295,7 +286,7 @@ object AdbHotspotBridge {
     }
 
     /**
-     * Enhanced diagnostics for p2p0 / p2p* IP, ip rule, ip route, TetherableIfaces, and neighbors.
+     * Full ip rule (no truncation!), p2p0 routing, Tethering/Upstream/DNS dumpsys, and dnsmasq/netd check.
      */
     fun runDiagnostics(context: Context): String {
         val (ok, connMsg) = if (cachedDadb != null) true to "" else connectLocalAdb(context)
@@ -310,39 +301,33 @@ object AdbHotspotBridge {
 
         val (_, netOut) = runAdbShell(
             context,
-            "echo '--- p2p & wlan0 IP ---'; " +
-                "ip addr show | grep -A 3 -E 'p2p[0-9a-zA-Z_-]*|wlan0' | head -n 22; " +
-                "echo '--- ip rule ---'; " +
-                "ip rule show | head -n 18; " +
-                "echo '--- ip route (p2p/192.168/default) ---'; " +
-                "ip route show table all | grep -E 'p2p|192\\.168\\.49|default' | head -n 18; " +
+            "echo '--- FULL ip rule ---'; " +
+                "ip rule show; " +
+                "echo '--- p2p & wlan0 IP ---'; " +
+                "ip addr show | grep -A 3 -E 'p2p[0-9a-zA-Z_-]*|wlan0' | head -n 20; " +
                 "echo '--- Connected Neigh (43/49) ---'; " +
                 "ip neigh show | grep -E '192\\.168\\.(43|49)\\.'"
         )
 
-        val apkPath = getApkPath(context)
-        val tetherInfoCmd = if (!apkPath.isNullOrBlank()) {
-            "CLASSPATH='$apkPath' app_process /system/bin com.byd.smarthotspot.shell.TetherRunner tetherinfo"
-        } else {
-            "echo 'no apkPath'"
-        }
-        val (_, tetherOut) = runAdbShell(
+        val (_, svcOut) = runAdbShell(
             context,
-            "echo '--- TetherableIfaces ---'; " +
-                "$tetherInfoCmd; " +
+            "echo '--- Tethering / Upstream / DNS ---'; " +
+                "dumpsys connectivity | grep -i -E 'tether|p2p0|upstream|dns|nat|forwarding' | grep -v 'getForwardedStats' | head -n 25; " +
+                "echo '--- Processes (dnsmasq/netd/hostapd) ---'; " +
+                "ps -A | grep -i -E 'dnsmasq|netd|hostapd' | head -n 12; " +
                 "echo '--- NetDev (p2p/rmnet) ---'; " +
                 "grep -E 'p2p|rmnet_data0' /proc/net/dev"
         )
 
         val directNote = HotspotStore.state.value.lastDirectError.ifBlank { "none" }
         return buildString {
-            appendLine("=== BYD Smart Hotspot v3.1.5 Diagnostics ===")
+            appendLine("=== BYD Smart Hotspot v3.1.6 Diagnostics ===")
             appendLine("DirectStatus: $directNote")
             appendLine(summaryOut)
             appendLine()
             appendLine(netOut)
             appendLine()
-            appendLine(tetherOut)
+            appendLine(svcOut)
         }.trim()
     }
 
@@ -359,11 +344,12 @@ object AdbHotspotBridge {
                 if (ip.startsWith("192.168.49.") || ip.startsWith("192.168.43.") || ip.startsWith("192.168.")) {
                     val llIdx = parts.indexOf("lladdr")
                     val mac = if (llIdx != -1 && llIdx + 1 < parts.size) parts[llIdx + 1] else "unknown"
+                    val customName = HotspotStore.getCustomDeviceName(mac)
                     clients.add(
                         ConnectedClient(
                             macOrId = mac,
                             ip = ip,
-                            deviceName = "อุปกรณ์ที่เชื่อมต่อ #${clients.size + 1}"
+                            deviceName = customName ?: "อุปกรณ์ #${clients.size + 1}"
                         )
                     )
                 }

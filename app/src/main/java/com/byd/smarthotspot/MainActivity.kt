@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
+import com.byd.smarthotspot.model.ConnectedClient
 import com.byd.smarthotspot.model.HotspotStore
 import com.byd.smarthotspot.model.HotspotUiState
 import com.byd.smarthotspot.model.ShareMode
@@ -68,7 +69,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-// Luxury Obsidian-Sapphire + Champagne-Gold + Electric-Cyan Palette (cached brushes)
 private val BgObsidian = Color(0xFF050914)
 private val BgSapphire = Color(0xFF0A1224)
 private val CardGlass = Color(0xFF0E172B)
@@ -239,7 +239,6 @@ fun BydHotspotApp() {
             .background(BgGradient)
             .padding(horizontal = 18.dp, vertical = 12.dp)
     ) {
-        // Luxury Header Bar
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -302,7 +301,6 @@ fun BydHotspotApp() {
                 }
             }
 
-            // Sleek Glass Tab Switcher
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(14.dp))
@@ -427,13 +425,11 @@ private fun DataTelemetryCard() {
 private fun DashboardTab(state: HotspotUiState) {
     val context = LocalContext.current
     val qrBitmap = remember(state.qrPayload) { QrCodeHelper.generateBitmap(state.qrPayload, 300) }
-    var showPass by remember { mutableStateOf(true) }
 
     Row(
         modifier = Modifier.fillMaxSize(),
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // LEFT COLUMN: Power + Telemetry + Band + Share Mode
         Column(
             modifier = Modifier
                 .weight(1.12f)
@@ -593,7 +589,7 @@ private fun DashboardTab(state: HotspotUiState) {
             }
         }
 
-        // RIGHT COLUMN: Luxury QR Code Showcase
+        // RIGHT COLUMN: Simple 1-tap Scan QR Code Showcase (no password clutter)
         Column(
             modifier = Modifier
                 .weight(0.88f)
@@ -627,7 +623,7 @@ private fun DashboardTab(state: HotspotUiState) {
                         .padding(horizontal = 8.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        if (state.isLiveBroadcasting) "พร้อมสแกน • กำลังปล่อยสัญญาณจริง" else "กรุณากดปุ่มเปิดด้านซ้ายก่อนสแกน",
+                        if (state.isLiveBroadcasting) "สแกนเพื่อต่อ Wi-Fi ไม่ต้องพิมพ์รหัส" else "กรุณากดปุ่มเปิดด้านซ้ายก่อนสแกน",
                         color = if (state.isLiveBroadcasting) EmeraldGlow else GoldSoft,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
@@ -638,7 +634,7 @@ private fun DashboardTab(state: HotspotUiState) {
             qrBitmap?.let { bmp ->
                 Box(
                     modifier = Modifier
-                        .size(192.dp)
+                        .size(204.dp)
                         .alpha(if (state.isLiveBroadcasting) 1f else 0.42f)
                         .clip(RoundedCornerShape(20.dp))
                         .background(Color.White)
@@ -658,50 +654,24 @@ private fun DashboardTab(state: HotspotUiState) {
                 }
             }
 
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    state.displaySsid,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        "รหัส: ${if (showPass) state.displayPassword else "••••••••"}",
-                        color = CyanElectric,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    TextButton(
-                        onClick = { showPass = !showPass },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                    ) {
-                        Text(if (showPass) "ซ่อน" else "แสดง", fontSize = 11.sp, color = GoldSoft)
-                    }
-                    if (state.shareMode == ShareMode.ONE_TIME) {
-                        TextButton(
-                            onClick = {
-                                HotspotStore.update { it.copy(oneTimePassword = generateOneTimePassword()) }
-                            },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                        ) {
-                            Text("สุ่มใหม่", color = AmberWarm, fontSize = 11.sp)
-                        }
-                    }
-                }
-            }
+            Text(
+                state.displaySsid,
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
 
 @Composable
 private fun ClientsTab(state: HotspotUiState) {
+    val context = LocalContext.current
+    var renamingClient by remember { mutableStateOf<ConnectedClient?>(null) }
+    var renameInput by remember { mutableStateOf("") }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -711,7 +681,18 @@ private fun ClientsTab(state: HotspotUiState) {
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("อุปกรณ์ที่เชื่อมต่ออยู่ (${state.clients.size})", color = GoldSoft, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("อุปกรณ์ที่เชื่อมต่ออยู่ (${state.clients.size})", color = GoldSoft, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            if (state.clients.isNotEmpty()) {
+                OutlinedButton(onClick = { HotspotService.disconnectClients(context) }) {
+                    Text("ตัดการเชื่อมต่อทั้งหมด", color = RoseDanger, fontSize = 11.5.sp)
+                }
+            }
+        }
         Text(
             "หากไม่มีอุปกรณ์เชื่อมต่อครบ ${state.autoOffMinutes} นาที ระบบจะตัดการทำงานอัตโนมัติ",
             color = Color(0xFF94A3B8),
@@ -728,15 +709,61 @@ private fun ClientsTab(state: HotspotUiState) {
                         .background(BgObsidian.copy(alpha = 0.65f))
                         .border(1.dp, BorderSubtle, RoundedCornerShape(14.dp))
                         .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(c.deviceName, color = Color.White, fontWeight = FontWeight.SemiBold)
                         Text("${c.ip} • ${c.macOrId}", color = CyanElectric, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                renamingClient = c
+                                renameInput = c.deviceName
+                            }
+                        ) {
+                            Text("เปลี่ยนชื่อ", color = GoldSoft, fontSize = 11.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { HotspotStore.removeDevice(context, c.macOrId) }
+                        ) {
+                            Text("ลบ", color = RoseDanger, fontSize = 11.sp)
+                        }
                     }
                 }
             }
         }
+    }
+
+    renamingClient?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renamingClient = null },
+            title = { Text("เปลี่ยนชื่ออุปกรณ์", color = GoldSoft) },
+            text = {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { renameInput = it },
+                    label = { Text("ชื่ออุปกรณ์") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (renameInput.isNotBlank()) {
+                        HotspotStore.renameDevice(context, target.macOrId, renameInput)
+                    }
+                    renamingClient = null
+                }) {
+                    Text("บันทึก", color = CyanElectric)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingClient = null }) {
+                    Text("ยกเลิก", color = Color(0xFF94A3B8))
+                }
+            }
+        )
     }
 }
 
@@ -746,7 +773,6 @@ private fun SettingsTab(state: HotspotUiState) {
     val scope = rememberCoroutineScope()
 
     var ssidInput by remember(state.ssid) { mutableStateOf(state.ssid) }
-    var passInput by remember(state.persistentPassword) { mutableStateOf(state.persistentPassword) }
     var autoOffInput by remember(state.autoOffMinutes) { mutableFloatStateOf(state.autoOffMinutes.toFloat()) }
     var configNotice by remember { mutableStateOf("") }
     var exportNotice by remember { mutableStateOf("") }
@@ -756,7 +782,7 @@ private fun SettingsTab(state: HotspotUiState) {
         modifier = Modifier.fillMaxSize(),
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // LEFT: Wi-Fi Direct Name/Pass + Auto-Off (Standard AP option removed)
+        // LEFT: Wi-Fi Direct Name + Auto-Off (no unnecessary password editing)
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -777,13 +803,6 @@ private fun SettingsTab(state: HotspotUiState) {
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
-            OutlinedTextField(
-                value = passInput,
-                onValueChange = { passInput = it },
-                label = { Text("รหัสผ่าน (อย่างน้อย 8 ตัวอักษร)") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
-            )
 
             if (configNotice.isNotEmpty()) {
                 Text(configNotice, color = CyanElectric, fontSize = 11.sp, lineHeight = 15.sp)
@@ -797,30 +816,24 @@ private fun SettingsTab(state: HotspotUiState) {
                     ),
                     onClick = {
                         val cleanSsid = ssidInput.trim()
-                        val cleanPass = passInput.trim()
                         if (cleanSsid.isEmpty()) {
                             configNotice = "กรุณาระบุชื่อ Wi-Fi"
-                            return@Button
-                        }
-                        if (cleanPass.length < 8) {
-                            configNotice = "รหัสผ่านต้องมีอย่างน้อย 8 ตัวอักษร"
                             return@Button
                         }
                         val mins = autoOffInput.toInt()
                         HotspotStore.update {
                             it.copy(
                                 ssid = cleanSsid,
-                                persistentPassword = cleanPass,
                                 autoOffMinutes = mins
                             )
                         }
                         HotspotStore.updateTelemetry { it.copy(remainingSeconds = mins * 60) }
                         HotspotStore.savePrefs(context)
-                        configNotice = "บันทึกชื่อ '$cleanSsid' และรหัสผ่านแล้ว ✅ (กดเปิด Wi-Fi Direct เพื่อเริ่มใช้ชื่อใหม่)"
+                        configNotice = "บันทึกชื่อ '$cleanSsid' แล้ว ✅ (กดเปิด Wi-Fi Direct เพื่อเริ่มใช้ชื่อใหม่)"
                     },
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("บันทึกชื่อ/รหัส", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("บันทึกชื่อ Wi-Fi", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
                 OutlinedButton(
                     onClick = { AdbHotspotBridge.openSystemHotspotSettings(context) },
@@ -849,14 +862,14 @@ private fun SettingsTab(state: HotspotUiState) {
 
             Spacer(Modifier.weight(1f))
             Text(
-                "BYD Smart Hotspot v3.1.5 • Created by P.ARTIT",
+                "BYD Smart Hotspot v3.1.6 • Created by P.ARTIT",
                 color = GoldLuxury.copy(alpha = 0.75f),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold
             )
         }
 
-        // RIGHT: Clean ADB & Background Controls (TrafficMonitor button removed)
+        // RIGHT: Clean ADB & Background Controls
         Column(
             modifier = Modifier
                 .weight(1f)

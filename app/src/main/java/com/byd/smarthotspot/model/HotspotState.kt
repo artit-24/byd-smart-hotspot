@@ -57,10 +57,6 @@ fun formatSpeed(bytesPerSec: Long): String {
     }
 }
 
-/**
- * High-frequency telemetry & countdown state kept in a separate StateFlow so
- * 1-second timer / speed ticks do NOT recompose the whole Compose UI tree.
- */
 data class HotspotTelemetryState(
     val remainingSeconds: Int = 600,
     val downloadBytesPerSec: Long = 0L,
@@ -73,9 +69,6 @@ data class HotspotTelemetryState(
     val usageTodayDate: String = todayIsoDate()
 )
 
-/**
- * Low-frequency UI & configuration state (Wi-Fi Direct focused).
- */
 data class HotspotUiState(
     val isHotspotOn: Boolean = false,
     val isTogglingHotspot: Boolean = false,
@@ -100,6 +93,7 @@ data class HotspotUiState(
     val widgetX: Int = 36,
     val widgetY: Int = 140,
     val clients: List<ConnectedClient> = emptyList(),
+    val customDeviceNames: Map<String, String> = emptyMap(),
     val lastStatusMessage: String = "พร้อมใช้งาน"
 ) {
     val activePassword: String
@@ -152,6 +146,7 @@ object HotspotStore {
         val bg = prefs.getBoolean("bg_service", true)
         val wx = prefs.getInt("widget_x", 36)
         val wy = prefs.getInt("widget_y", 140)
+        val namesMap = parseDeviceNames(prefs.getString("device_names_map", "").orEmpty())
 
         val todayIso = todayIsoDate()
         val savedTodayDate = prefs.getString("usage_today_date", todayIso) ?: todayIso
@@ -172,7 +167,8 @@ object HotspotStore {
                 floatingWidgetEnabled = widget,
                 backgroundServiceEnabled = bg,
                 widgetX = wx,
-                widgetY = wy
+                widgetY = wy,
+                customDeviceNames = namesMap
             )
         }
         _telemetry.update {
@@ -186,6 +182,64 @@ object HotspotStore {
                 usageTodayDate = todayIso
             )
         }
+    }
+
+    private fun parseDeviceNames(raw: String): Map<String, String> {
+        if (raw.isBlank()) return emptyMap()
+        val map = mutableMapOf<String, String>()
+        raw.lineSequence().forEach { line ->
+            val idx = line.indexOf('=')
+            if (idx > 0) {
+                val mac = line.substring(0, idx).trim().lowercase(Locale.US)
+                val name = line.substring(idx + 1).trim()
+                if (mac.isNotEmpty() && name.isNotEmpty()) map[mac] = name
+            }
+        }
+        return map
+    }
+
+    private fun serializeDeviceNames(map: Map<String, String>): String {
+        return map.entries.joinToString("\n") { "${it.key.lowercase(Locale.US)}=${it.value.replace("\n", " ").trim()}" }
+    }
+
+    fun getCustomDeviceName(mac: String): String? {
+        return _state.value.customDeviceNames[mac.trim().lowercase(Locale.US)]
+    }
+
+    fun renameDevice(context: Context, mac: String, newName: String) {
+        val key = mac.trim().lowercase(Locale.US)
+        val clean = newName.trim()
+        if (key.isEmpty() || clean.isEmpty()) return
+        _state.update { s ->
+            val updatedMap = s.customDeviceNames.toMutableMap().apply { put(key, clean) }
+            val updatedClients = s.clients.map { c ->
+                if (c.macOrId.equals(key, ignoreCase = true)) c.copy(deviceName = clean) else c
+            }
+            s.copy(
+                customDeviceNames = updatedMap,
+                clients = updatedClients,
+                lastStatusMessage = "เปลี่ยนชื่ออุปกรณ์เป็น '$clean' แล้ว"
+            )
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString("device_names_map", serializeDeviceNames(_state.value.customDeviceNames))
+            .apply()
+    }
+
+    fun removeDevice(context: Context, mac: String) {
+        val key = mac.trim().lowercase(Locale.US)
+        _state.update { s ->
+            val updatedMap = s.customDeviceNames.toMutableMap().apply { remove(key) }
+            val updatedClients = s.clients.filterNot { it.macOrId.equals(key, ignoreCase = true) }
+            s.copy(
+                customDeviceNames = updatedMap,
+                clients = updatedClients,
+                lastStatusMessage = "ลบอุปกรณ์ออกจากรายการแล้ว"
+            )
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString("device_names_map", serializeDeviceNames(_state.value.customDeviceNames))
+            .apply()
     }
 
     fun savePrefs(context: Context) {
@@ -202,6 +256,7 @@ object HotspotStore {
             .putBoolean("bg_service", s.backgroundServiceEnabled)
             .putInt("widget_x", s.widgetX)
             .putInt("widget_y", s.widgetY)
+            .putString("device_names_map", serializeDeviceNames(s.customDeviceNames))
             .putLong("usage_down_total_bytes", t.usageDownloadTotalBytes)
             .putLong("usage_up_total_bytes", t.usageUploadTotalBytes)
             .putLong("usage_today_bytes", t.usageTodayBytes)

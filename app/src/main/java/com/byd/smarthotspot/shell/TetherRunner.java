@@ -1,9 +1,13 @@
 package com.byd.smarthotspot.shell;
 
+import android.os.Bundle;
 import android.os.IBinder;
 import android.os.ResultReceiver;
 import java.lang.reflect.Method;
 import java.util.Arrays;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Executed via Local ADB shell (uid=2000) using app_process:
@@ -31,20 +35,14 @@ public class TetherRunner {
                 if (code == 0) {
                     System.out.println("OK: tethered " + iface);
                 } else {
-                    // Fallback: try Android TETHERING_WIFI_P2P (type=3)
-                    boolean p2pInvoked = false;
-                    String p2pErr = "";
+                    String p2pRes;
                     try {
-                        p2pInvoked = invokeStartTethering(cm, TETHERING_WIFI_P2P);
+                        p2pRes = invokeStartTetheringWithResult(cm, TETHERING_WIFI_P2P);
                     } catch (Throwable t) {
                         Throwable c = t.getCause() != null ? t.getCause() : t;
-                        p2pErr = c.getClass().getSimpleName() + ":" + c.getMessage();
+                        p2pRes = "ERR(" + c.getClass().getSimpleName() + ":" + c.getMessage() + ")";
                     }
-                    if (p2pInvoked) {
-                        System.out.println("OK: startTethering(P2P) requested (tether=" + code + ")");
-                    } else {
-                        System.out.println("ERR: tether(" + iface + ") code=" + code + (p2pErr.isEmpty() ? "" : " | p2p=" + p2pErr));
-                    }
+                    System.out.println("tether(" + iface + ")=" + code + " | startTethering(3)=" + p2pRes);
                 }
             } else if ("untether".equals(action)) {
                 if (args.length < 2) {
@@ -56,7 +54,7 @@ public class TetherRunner {
                 try {
                     invokeStopTethering(cm, TETHERING_WIFI_P2P);
                 } catch (Throwable ignored) {}
-                System.out.println(code == 0 ? "OK: untethered " + iface : "OK: untethered(" + code + ")");
+                System.out.println("OK: untether(" + iface + ")=" + code);
             } else if ("tetherinfo".equals(action)) {
                 printStringArray(cm, "getTetherableIfaces");
                 printStringArray(cm, "getTetheredIfaces");
@@ -116,20 +114,35 @@ public class TetherRunner {
         return asInterface.invoke(null, binder);
     }
 
-    private static boolean invokeStartTethering(Object cm, int type) throws Exception {
-        ResultReceiver dummyReceiver = new ResultReceiver(null);
+    private static String invokeStartTetheringWithResult(Object cm, int type) throws Exception {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicInteger codeHolder = new AtomicInteger(-999);
+        ResultReceiver receiver = new ResultReceiver(null) {
+            @Override
+            protected void onReceiveResult(int resultCode, Bundle resultData) {
+                codeHolder.set(resultCode);
+                latch.countDown();
+            }
+        };
+        boolean invoked = false;
         for (Method m : cm.getClass().getMethods()) {
             if (!"startTethering".equals(m.getName())) continue;
             Class<?>[] p = m.getParameterTypes();
             if (p.length == 4) {
-                m.invoke(cm, type, dummyReceiver, false, "com.android.shell");
-                return true;
+                m.invoke(cm, type, receiver, false, "com.android.shell");
+                invoked = true;
+                break;
             } else if (p.length == 3) {
-                m.invoke(cm, type, dummyReceiver, false);
-                return true;
+                m.invoke(cm, type, receiver, false);
+                invoked = true;
+                break;
             }
         }
-        return false;
+        if (!invoked) return "NOT_FOUND";
+        boolean got = latch.await(2500, TimeUnit.MILLISECONDS);
+        if (!got) return "TIMEOUT";
+        int rc = codeHolder.get();
+        return (rc == 0) ? "OK(0)" : "CODE(" + rc + ")";
     }
 
     private static boolean invokeStopTethering(Object cm, int type) throws Exception {
