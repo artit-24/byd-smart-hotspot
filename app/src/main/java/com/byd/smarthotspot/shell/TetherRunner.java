@@ -92,12 +92,9 @@ public class TetherRunner {
 
                 System.out.println("ERR: " + errs.toString());
             } else if ("inspect".equals(action)) {
-                Object wm = getSystemInterface("wifi", "android.net.wifi.IWifiManager$Stub");
-                Object cm = getSystemInterface("connectivity", "android.net.IConnectivityManager$Stub");
-                System.out.println("[IWifiManager]");
-                printMatchingMethods(wm);
-                System.out.println("[IConnectivityManager]");
-                printMatchingMethods(cm);
+                inspectService("bydwifi", "android.net.wifi.IBydWifiManager$Stub", true);
+                inspectService("connect_manager_service", "com.byd.connectmanager.IBYDConnectManager$Stub", true);
+                inspectService("BYDMgmt", "android.os.IBYDMgmtService$Stub", false);
             } else {
                 System.out.println("ERR: unknown action " + action);
             }
@@ -107,16 +104,30 @@ public class TetherRunner {
         }
     }
 
-    private static void printMatchingMethods(Object target) {
-        if (target == null) {
-            System.out.println("(null)");
-            return;
-        }
-        for (Method m : target.getClass().getMethods()) {
-            String n = m.getName().toLowerCase();
-            if (n.contains("ap") || n.contains("tether") || n.contains("hotspot") || n.contains("softap") || n.contains("upstream")) {
+    private static void inspectService(String serviceName, String stubClassName, boolean printAll) {
+        System.out.println("[" + serviceName + "]");
+        try {
+            Object svc = getSystemInterface(serviceName, stubClassName);
+            Method[] methods = svc.getClass().getDeclaredMethods();
+            if (methods.length == 0) methods = svc.getClass().getMethods();
+            for (Method m : methods) {
+                String name = m.getName();
+                if ("equals".equals(name) || "hashCode".equals(name) || "toString".equals(name)
+                        || "getClass".equals(name) || "notify".equals(name) || "notifyAll".equals(name)
+                        || "wait".equals(name) || "asBinder".equals(name) || "getInterfaceDescriptor".equals(name)) {
+                    continue;
+                }
+                if (!printAll) {
+                    String n = name.toLowerCase();
+                    if (!(n.contains("net") || n.contains("wifi") || n.contains("ap") || n.contains("tether")
+                            || n.contains("prop") || n.contains("defen") || n.contains("fire") || n.contains("route")
+                            || n.contains("nat") || n.contains("sim") || n.contains("share") || n.contains("hot")
+                            || n.contains("data") || n.contains("shell") || n.contains("exec") || n.contains("cmd"))) {
+                        continue;
+                    }
+                }
                 StringBuilder sb = new StringBuilder();
-                sb.append("  ").append(m.getReturnType().getSimpleName()).append(" ").append(m.getName()).append("(");
+                sb.append("  ").append(m.getReturnType().getSimpleName()).append(" ").append(name).append("(");
                 Class<?>[] params = m.getParameterTypes();
                 for (int i = 0; i < params.length; i++) {
                     if (i > 0) sb.append(", ");
@@ -125,6 +136,9 @@ public class TetherRunner {
                 sb.append(")");
                 System.out.println(sb.toString());
             }
+        } catch (Throwable t) {
+            Throwable cause = (t.getCause() != null) ? t.getCause() : t;
+            System.out.println("  ERR: " + cause.getClass().getSimpleName() + ": " + cause.getMessage());
         }
     }
 

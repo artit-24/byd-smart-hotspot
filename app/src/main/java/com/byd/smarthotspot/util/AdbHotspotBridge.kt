@@ -222,42 +222,45 @@ object AdbHotspotBridge {
         if (!ok) return connMsg
 
         val (_, idOut) = runAdbShell(context, "id")
-        val (_, ver) = runAdbShell(context, "getprop ro.build.version.release")
-        val (_, model) = runAdbShell(context, "getprop ro.product.model")
-        val (_, sdk) = runAdbShell(context, "getprop ro.build.version.sdk")
         val (_, simData) = runAdbShell(context, "settings get global mobile_data")
         val (_, dun) = runAdbShell(context, "settings get global tether_dun_required")
         val (_, offload) = runAdbShell(context, "settings get global tether_offload_disabled")
-        val (defSetOk, defSetOut) = runAdbShell(context, "setprop persist.sys.byd.network.defense.enable false 2>&1")
-        val (_, defAfter) = runAdbShell(context, "getprop persist.sys.byd.network.defense.enable")
-        val (pingOk, _) = runAdbShell(context, "ping -c 1 -W 2 8.8.8.8")
         val (_, ipFwd) = runAdbShell(context, "cat /proc/sys/net/ipv4/ip_forward")
-        val (_, wlanIp) = runAdbShell(context, "ip addr show wlan0 | grep 'inet '")
-        val (_, neighWlan) = runAdbShell(context, "ip neigh show dev wlan0")
-        val (_, bydServices) = runAdbShell(context, "service list | grep -i -E 'byd|net|wifi|tether|firewall'")
-        val (_, connInfo) = runAdbShell(
+        val (pingOk, _) = runAdbShell(context, "ping -c 1 -W 2 8.8.8.8")
+        val apkPath = getApkPath(context)
+        val methodsDump = if (!apkPath.isNullOrEmpty()) {
+            runAdbShell(
+                context,
+                "CLASSPATH='$apkPath' app_process /system/bin com.byd.smarthotspot.shell.TetherRunner inspect"
+            ).second
+        } else {
+            "(ไม่พบพาธ APK)"
+        }
+        val (_, dumpBydWifi) = runAdbShell(context, "dumpsys bydwifi 2>&1 | head -n 60")
+        val (_, dumpConnectMgr) = runAdbShell(context, "dumpsys connect_manager_service 2>&1 | head -n 60")
+        val (_, dumpNetMgmt) = runAdbShell(context, "dumpsys network_management 2>&1 | head -n 60")
+        val (_, dumpNetPolicy) = runAdbShell(context, "dumpsys netpolicy 2>&1 | head -n 40")
+        val (_, logcatTail) = runAdbShell(
             context,
-            "dumpsys connectivity | grep -i -E 'TetheredState|Upstream wanted|Current upstream|lastError' | grep -v 'getForwardedStats' | head -n 12"
+            "logcat -d -t 200 | grep -i -E 'tether|softap|bydwifi|defense|connect_manager|dnsmasq|rmnet' | tail -n 50"
         )
-        val (_, netDev) = runAdbShell(context, "grep -E 'wlan0|rmnet_data0' /proc/net/dev")
 
         return buildString {
-            appendLine("=== BYD Smart Hotspot Diagnostics ===")
+            appendLine("=== BYD Smart Hotspot Service Inspect ===")
             appendLine("ADB: $idOut")
-            appendLine("Device: $model | Android $ver (SDK $sdk)")
             appendLine("data=$simData | dun=$dun | offload_dis=$offload | fwd=$ipFwd | ping=" + (if (pingOk) "OK" else "FAIL"))
-            appendLine("wlan0: " + wlanIp.ifEmpty { "none" })
-            appendLine("\n--- BYD Network Defense Test ---")
-            appendLine("setprop defense=false -> ok=$defSetOk | out=$defSetOut")
-            appendLine("getprop defense after -> $defAfter")
-            appendLine("\n--- BYD / Net / Wifi / Tether Services ---")
-            appendLine(bydServices)
-            appendLine("\n--- Tethering (no spam) ---")
-            appendLine(connInfo)
-            appendLine("\n--- NetDev (rx/tx) ---")
-            appendLine(netDev)
-            appendLine("\n--- Neigh (wlan0) ---")
-            appendLine(neighWlan)
+            appendLine("\n--- TetherRunner inspect (BYD Services) ---")
+            appendLine(methodsDump)
+            appendLine("\n--- dumpsys bydwifi ---")
+            appendLine(dumpBydWifi)
+            appendLine("\n--- dumpsys connect_manager_service ---")
+            appendLine(dumpConnectMgr)
+            appendLine("\n--- dumpsys network_management ---")
+            appendLine(dumpNetMgmt)
+            appendLine("\n--- dumpsys netpolicy ---")
+            appendLine(dumpNetPolicy)
+            appendLine("\n--- logcat (network/tether) ---")
+            appendLine(logcatTail)
         }.trim()
     }
 
