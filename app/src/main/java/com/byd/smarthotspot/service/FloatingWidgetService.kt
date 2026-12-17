@@ -19,6 +19,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.byd.smarthotspot.MainActivity
+import com.byd.smarthotspot.R
 import com.byd.smarthotspot.model.HotspotStore
 import com.byd.smarthotspot.model.ShareMode
 import com.byd.smarthotspot.model.WifiBand
@@ -47,8 +48,8 @@ class FloatingWidgetService : Service() {
     private lateinit var statusDot: View
     private lateinit var statusText: TextView
     private lateinit var metaText: TextView
-    private lateinit var quickPowerBtn: TextView
-    private lateinit var expandToggleBtn: TextView
+    private lateinit var quickPowerBtn: ImageView
+    private lateinit var expandToggleBtn: ImageView
 
     private lateinit var expTitleText: TextView
     private lateinit var expSubText: TextView
@@ -222,22 +223,20 @@ class FloatingWidgetService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val grip = TextView(this).apply {
-            text = "⋮⋮"
-            textSize = 16f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#64748B"))
-            setPadding(dp(4), dp(4), dp(8), dp(4))
+        val grip = ImageView(this).apply {
+            setImageResource(R.drawable.ic_drag_dots)
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(24)).apply {
+                marginEnd = dp(4)
+            }
         }
 
-        quickPowerBtn = TextView(this).apply {
-            text = "⏻"
-            textSize = 16f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+        quickPowerBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_power)
+            setColorFilter(Color.WHITE)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(8), dp(8), dp(8), dp(8))
             background = pillDrawable("#1E293B", "#475569", 1, 20)
-            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
             setOnClickListener { HotspotService.toggleHotspot(this@FloatingWidgetService) }
         }
 
@@ -275,14 +274,13 @@ class FloatingWidgetService : Service() {
         infoCol.addView(statusLine)
         infoCol.addView(metaText)
 
-        expandToggleBtn = TextView(this).apply {
-            text = "▾"
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#0B111E"))
+        expandToggleBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron_down)
+            setColorFilter(Color.parseColor("#0B111E"))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(5), dp(5), dp(5), dp(5))
             background = gradientPillDrawable("#22D3EE", "#10B981", null, 14)
-            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+            layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
             setOnClickListener { toggleExpanded() }
         }
 
@@ -415,7 +413,7 @@ class FloatingWidgetService : Service() {
     private fun toggleExpanded() {
         expanded = !expanded
         expandedCol.visibility = if (expanded) View.VISIBLE else View.GONE
-        expandToggleBtn.text = if (expanded) "▴" else "▾"
+        expandToggleBtn.setImageResource(if (expanded) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down)
         val root = rootView
         val lp = params
         if (root != null && lp != null) {
@@ -509,7 +507,7 @@ class FloatingWidgetService : Service() {
             statusDot.background = pillDrawable("#10B981", null, 0, 5)
             statusText.text = "เปิด • $timerStr"
             quickPowerBtn.background = gradientPillDrawable("#22D3EE", "#10B981", null, 20)
-            quickPowerBtn.setTextColor(Color.parseColor("#0B111E"))
+            quickPowerBtn.setColorFilter(Color.parseColor("#0B111E"))
             expTitleText.text = "กำลังปล่อย ${s.band.label}"
             expSubText.text = "${s.clients.size} เครื่อง • ตัดใน $timerStr"
             expPowerBtn.text = "ปิด"
@@ -519,7 +517,7 @@ class FloatingWidgetService : Service() {
             statusDot.background = pillDrawable("#64748B", null, 0, 5)
             statusText.text = "ปิดอยู่"
             quickPowerBtn.background = pillDrawable("#1E293B", "#475569", 1, 20)
-            quickPowerBtn.setTextColor(Color.WHITE)
+            quickPowerBtn.setColorFilter(Color.WHITE)
             expTitleText.text = "Hotspot ปิดอยู่"
             expSubText.text = "ตัดอัตโนมัติ ${s.autoOffMinutes}:00"
             expPowerBtn.text = "เปิด"
