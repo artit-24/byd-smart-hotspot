@@ -30,6 +30,8 @@ data class HotspotUiState(
     val ssid: String = "BYD",
     val persistentPassword: String = "12345678",
     val oneTimePassword: String = generateOneTimePassword(),
+    val isConfigVerified: Boolean = false,
+    val canWriteApConfig: Boolean = true,
     val autoOffMinutes: Int = 10,
     val remainingSeconds: Int = 600,
     val isAdbConnected: Boolean = false,
@@ -44,7 +46,10 @@ data class HotspotUiState(
     val lastStatusMessage: String = "พร้อมใช้งาน"
 ) {
     val activePassword: String
-        get() = if (shareMode == ShareMode.ONE_TIME) oneTimePassword else persistentPassword
+        get() = if (shareMode == ShareMode.ONE_TIME && canWriteApConfig) oneTimePassword else persistentPassword
+
+    val isUsingUnverifiedDefault: Boolean
+        get() = !isConfigVerified && (persistentPassword == "12345678" || persistentPassword.isBlank())
 
     val qrPayload: String
         get() = "WIFI:T:WPA;S:${ssid};P:${activePassword};;"
@@ -67,12 +72,15 @@ object HotspotStore {
         // Default to "BYD" matching the real DiLink 3.0 Hotspot SSID
         val ssid = if (savedSsid.isNullOrBlank() || savedSsid == "BYD-ATTO3-WiFi") "BYD" else savedSsid
         val pass = prefs.getString("password", "12345678") ?: "12345678"
+        val isVerified = prefs.getBoolean("is_config_verified", false)
+        val canWrite = prefs.getBoolean("can_write_ap_config", true)
         val mins = prefs.getInt("auto_off_min", 10).coerceIn(1, 30)
         val port = prefs.getInt("adb_port", 5555).coerceIn(1, 65535)
         val bandName = prefs.getString("band", WifiBand.BAND_5.name)
         val band = runCatching { WifiBand.valueOf(bandName ?: "") }.getOrDefault(WifiBand.BAND_5)
         val modeName = prefs.getString("mode", ShareMode.PERSISTENT.name)
-        val mode = runCatching { ShareMode.valueOf(modeName ?: "") }.getOrDefault(ShareMode.PERSISTENT)
+        val savedMode = runCatching { ShareMode.valueOf(modeName ?: "") }.getOrDefault(ShareMode.PERSISTENT)
+        val mode = if (!canWrite && savedMode == ShareMode.ONE_TIME) ShareMode.PERSISTENT else savedMode
         val widget = prefs.getBoolean("floating_widget", true)
         val bg = prefs.getBoolean("bg_service", true)
         val wx = prefs.getInt("widget_x", 36)
@@ -82,6 +90,8 @@ object HotspotStore {
             it.copy(
                 ssid = ssid,
                 persistentPassword = pass,
+                isConfigVerified = isVerified,
+                canWriteApConfig = canWrite,
                 autoOffMinutes = mins,
                 remainingSeconds = mins * 60,
                 adbPort = port,
@@ -100,6 +110,8 @@ object HotspotStore {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putString("ssid", s.ssid)
             .putString("password", s.persistentPassword)
+            .putBoolean("is_config_verified", s.isConfigVerified)
+            .putBoolean("can_write_ap_config", s.canWriteApConfig)
             .putInt("auto_off_min", s.autoOffMinutes)
             .putInt("adb_port", s.adbPort)
             .putString("band", s.band.name)

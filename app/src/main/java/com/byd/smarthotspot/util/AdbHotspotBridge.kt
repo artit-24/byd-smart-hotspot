@@ -6,6 +6,7 @@ import android.content.Intent
 import android.provider.Settings
 import com.byd.smarthotspot.model.ConnectedClient
 import com.byd.smarthotspot.model.HotspotStore
+import com.byd.smarthotspot.model.ShareMode
 import com.byd.smarthotspot.model.WifiBand
 import dadb.AdbKeyPair
 import dadb.Dadb
@@ -82,20 +83,21 @@ object AdbHotspotBridge {
                 cachedDadb = dadb
                 cachedPort = port
 
-                // Auto-grant floating widget overlay & route hotspot via main SIM APN
+                // Auto-grant floating widget overlay, route hotspot via main SIM APN, and disable broken HW tether offload
                 runCatching {
                     dadb.shell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")
                     dadb.shell("settings put global tether_dun_required 0")
+                    dadb.shell("settings put global tether_offload_disabled 1")
                 }
 
                 // Attempt to read real Hotspot SSID/Password from DiLink 3.0
-                val cfgNote = syncRealHotspotConfigIfPossible(context)
+                val (_, cfgNote) = syncRealHotspotConfigIfPossible(context)
 
                 true to buildString {
                     appendLine("✅ เชื่อมต่อ Local ADB สำเร็จ")
                     appendLine(idRes.output.trim())
-                    appendLine("• เปิดสิทธิ์วิดเจ็ตลอย & tether_dun_required=0 แล้ว")
-                    if (cfgNote.isNotEmpty()) append(cfgNote)
+                    appendLine("• เปิดสิทธิ์วิดเจ็ตลอย, dun=0 & offload_disabled=1 แล้ว")
+                    if (cfgNote.isNotEmpty()) append("• $cfgNote")
                 }.trim()
             }.getOrElse { e ->
                 false to "เชื่อมต่อ ADB ไม่สำเร็จ: ${e.javaClass.simpleName} - ${e.message ?: "โปรดกด Allow บนจอรถแล้วลองอีกครั้ง"}"
@@ -116,8 +118,17 @@ object AdbHotspotBridge {
         }
     }
 
-    private fun syncRealHotspotConfigIfPossible(context: Context): String {
-        val apkPath = getApkPath(context) ?: return ""
+    /**
+     * Reads real Hotspot SSID & Password from the car's SoftAP configuration via TetherRunner.
+     * Can be invoked automatically on ADB connect or manually from the Settings button.
+     */
+    fun syncRealHotspotConfigIfPossible(context: Context): Pair<Boolean, String> {
+        if (cachedDadb == null) {
+            val (ok, msg) = connectLocalAdb(context)
+            if (!ok) return false to "ยังไม่ได้เชื่อมต่อ ADB: $msg"
+        }
+        val apkPath = getApkPath(context)
+            ?: return false to "ไม่พบพาธ APK สำหรับดึงชื่อ/รหัสจากรถ"
         val (ok, out) = runAdbShell(
             context,
             "CLASSPATH='$apkPath' app_process /system/bin com.byd.smarthotspot.shell.TetherRunner getconfig"
@@ -128,17 +139,24 @@ object AdbHotspotBridge {
             val realSsid = parts.getOrNull(0)?.trim().orEmpty()
             val realPass = parts.getOrNull(1)?.trim().orEmpty()
             if (realSsid.isNotEmpty() && realPass.length >= 8) {
-                HotspotStore.update { it.copy(ssid = realSsid, persistentPassword = realPass) }
+                HotspotStore.update {
+                    it.copy(
+                        ssid = realSsid,
+                        persistentPassword = realPass,
+                        isConfigVerified = true
+                    )
+                }
                 HotspotStore.savePrefs(context)
-                return "• ซิงค์ชื่อ Wi-Fi จริงจากรถแล้ว: $realSsid"
+                return true to "ดึงชื่อ/รหัสจริงจากรถสำเร็จ: $realSsid ✅"
             }
+            return false to "รถส่งค่าชื่อ/รหัสไม่สมบูรณ์ ($raw) — กรุณากรอกให้ตรงกับหน้าตั้งค่ารถ"
         }
-        return ""
+        return false to "ไม่สามารถดึงชื่อ/รหัสจริงจากรถได้ ($out) — กรุณากรอกให้ตรงกับหน้าตั้งค่ารถ"
     }
 
     /**
      * Attempts to push custom SSID, Password, and Band directly to the car's SoftAP via TetherRunner.
-     * Falls back cleanly with a clear message if DiLink 3.0 restricts uid=2000 from modifying SoftAP config.
+     * If DiLink 3.0 rejects modification, locks One-Time random password generation so QR stays valid.
      */
     fun applyHotspotConfig(
         context: Context,
@@ -156,9 +174,23 @@ object AdbHotspotBridge {
         val cmd = "CLASSPATH='$apkPath' app_process /system/bin com.byd.smarthotspot.shell.TetherRunner config '$safeSsid' '$safePass' $bandArg"
         val (ok, out) = runAdbShell(context, cmd)
         return if (ok && out.contains("OK:")) {
+            HotspotStore.update {
+                it.copy(
+                    isConfigVerified = true,
+                    canWriteApConfig = true
+                )
+            }
+            HotspotStore.savePrefs(context)
             true to "อัปเดตชื่อ '$safeSsid' และรหัสผ่านไปยังระบบรถสำเร็จ ✅"
         } else {
-            false to "บันทึกในแอปแล้ว แต่ระบบ DiLink 3.0 จำกัดสิทธิ์การเปลี่ยนชื่อจาก ADB\n($out)\n→ กดปุ่ม 'เปิดหน้าตั้งค่า Hotspot ของรถ' เพื่อกรอกให้ตรงกัน"
+            HotspotStore.update {
+                it.copy(
+                    canWriteApConfig = false,
+                    shareMode = ShareMode.PERSISTENT
+                )
+            }
+            HotspotStore.savePrefs(context)
+            false to "บันทึกในแอปแล้ว แต่ระบบ DiLink 3.0 จำกัดสิทธิ์การเปลี่ยนชื่อจาก ADB\n($out)\n→ ระบบล็อกโหมดสุ่มรหัสชั่วคราวแล้ว เพื่อกัน QR Code สแกนไม่ติด"
         }
     }
 
@@ -193,25 +225,38 @@ object AdbHotspotBridge {
         val (_, sdk) = runAdbShell(context, "getprop ro.build.version.sdk")
         val (_, simData) = runAdbShell(context, "settings get global mobile_data")
         val (_, dun) = runAdbShell(context, "settings get global tether_dun_required")
-        val (pingOk, pingOut) = runAdbShell(context, "ping -c 1 -W 2 8.8.8.8")
+        val (_, offload) = runAdbShell(context, "settings get global tether_offload_disabled")
+        val (pingOk, _) = runAdbShell(context, "ping -c 1 -W 2 8.8.8.8")
+        val (rmnetPingOk, _) = runAdbShell(context, "ping -c 1 -W 2 -I rmnet_data0 8.8.8.8")
         val (_, ipFwd) = runAdbShell(context, "cat /proc/sys/net/ipv4/ip_forward")
         val (_, wlanIp) = runAdbShell(context, "ip addr show wlan0 | grep 'inet '")
         val (_, connInfo) = runAdbShell(context, "dumpsys connectivity | grep -i -E 'TetheredState|Upstream wanted|Current upstream|getForwardedStats' | head -n 8")
-        val (_, natInfo) = runAdbShell(context, "dumpsys netd | grep -i -E 'tether|forward|rmnet' | head -n 6")
-        val (_, arp) = runAdbShell(context, "ip neigh show | head -n 6")
+        val (_, netDev) = runAdbShell(context, "grep -E 'wlan0|rmnet_data0' /proc/net/dev")
+        val (_, neighWlan) = runAdbShell(context, "ip neigh show dev wlan0")
+        val (_, ipRules) = runAdbShell(context, "ip rule show | head -n 10")
+        val (_, ipRoutes) = runAdbShell(context, "ip route show table main | head -n 6")
+
+        val arpSection = if (neighWlan.isNotBlank() && !neighWlan.contains("ไม่มีข้อความตอบกลับ")) {
+            neighWlan
+        } else {
+            runAdbShell(context, "ip neigh show | head -n 6").second
+        }
 
         return buildString {
             appendLine("✅ ADB OK | $model Android $ver (SDK $sdk)")
-            appendLine("data=$simData | dun=$dun | ip_forward=$ipFwd | ping=" + if (pingOk) "OK" else "FAIL")
+            appendLine("data=$simData | dun=$dun | offload_dis=$offload | fwd=$ipFwd")
+            appendLine("ping=" + (if (pingOk) "OK" else "FAIL") + " | rmnet_ping=" + (if (rmnetPingOk) "OK" else "FAIL"))
             appendLine("wlan0: " + wlanIp.ifEmpty { "none" })
             appendLine("--- Tethering ---")
             appendLine(connInfo.ifEmpty { "none" })
-            if (natInfo.isNotEmpty() && !natInfo.contains("Permission Denial", ignoreCase = true)) {
-                appendLine("--- Netd ---")
-                appendLine(natInfo)
-            }
-            appendLine("--- ARP ---")
-            appendLine(arp.ifEmpty { "none" })
+            appendLine("--- NetDev (rx/tx) ---")
+            appendLine(netDev.ifEmpty { "none" })
+            appendLine("--- Neigh (wlan0) ---")
+            appendLine(arpSection.ifEmpty { "none" })
+            appendLine("--- IP Rule ---")
+            appendLine(ipRules.ifEmpty { "none" })
+            appendLine("--- Route ---")
+            appendLine(ipRoutes.ifEmpty { "none" })
         }.trim()
     }
 
@@ -232,8 +277,11 @@ object AdbHotspotBridge {
         if (enable) {
             runAdbShell(context, "svc data enable")
             runAdbShell(context, "settings put global tether_dun_required 0")
-            // Best-effort push custom SSID/pass/band before starting
-            applyHotspotConfig(context, ssid, password, band)
+            runAdbShell(context, "settings put global tether_offload_disabled 1")
+            // Best-effort push custom SSID/pass/band only when the car allows writing SoftAP config
+            if (HotspotStore.state.value.canWriteApConfig) {
+                applyHotspotConfig(context, ssid, password, band)
+            }
         }
 
         val apkPath = getApkPath(context)
@@ -243,7 +291,7 @@ object AdbHotspotBridge {
             val (tetherOk, tetherOut) = runAdbShell(context, cmd)
             if (tetherOk && tetherOut.contains("OK:")) {
                 val label = if (enable) {
-                    "เปิดแชร์เน็ตซิมเป็น Wi-Fi สำเร็จ"
+                    "เปิดแชร์เน็ตซิมเป็น Wi-Fi สำเร็จ (offload_disabled=1)"
                 } else {
                     "ปิด Wi-Fi Hotspot สำเร็จ"
                 }

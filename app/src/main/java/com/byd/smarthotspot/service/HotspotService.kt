@@ -87,7 +87,8 @@ class HotspotService : Service() {
             val current = HotspotStore.state.value
             val targetOn = !current.isHotspotOn
 
-            val passToUse = if (targetOn && current.shareMode == ShareMode.ONE_TIME) {
+            val allowOneTime = current.shareMode == ShareMode.ONE_TIME && current.canWriteApConfig
+            val passToUse = if (targetOn && allowOneTime) {
                 generateOneTimePassword()
             } else {
                 current.activePassword
@@ -105,7 +106,7 @@ class HotspotService : Service() {
                 it.copy(
                     isAdbConnected = AdbHotspotBridge.isConnected(),
                     isHotspotOn = if (usedPrivileged) targetOn else it.isHotspotOn,
-                    oneTimePassword = if (targetOn && it.shareMode == ShareMode.ONE_TIME) passToUse else it.oneTimePassword,
+                    oneTimePassword = if (targetOn && allowOneTime && it.canWriteApConfig) passToUse else it.oneTimePassword,
                     remainingSeconds = it.autoOffMinutes * 60,
                     clients = if (!targetOn && usedPrivileged) emptyList() else it.clients,
                     lastStatusMessage = msg,
@@ -154,10 +155,11 @@ class HotspotService : Service() {
                                 password = latest.activePassword
                             )
                             HotspotStore.update {
+                                val canRotate = it.shareMode == ShareMode.ONE_TIME && it.canWriteApConfig
                                 it.copy(
                                     isHotspotOn = false,
                                     remainingSeconds = it.autoOffMinutes * 60,
-                                    oneTimePassword = if (it.shareMode == ShareMode.ONE_TIME) generateOneTimePassword() else it.oneTimePassword,
+                                    oneTimePassword = if (canRotate) generateOneTimePassword() else it.oneTimePassword,
                                     lastStatusMessage = "ไม่มีการเชื่อมต่อครบ ${it.autoOffMinutes} นาที — ปิดอัตโนมัติแล้ว"
                                 )
                             }

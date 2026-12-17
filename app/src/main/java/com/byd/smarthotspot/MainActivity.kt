@@ -232,7 +232,7 @@ fun BydHotspotApp() {
         Spacer(Modifier.height(10.dp))
 
         when (selectedTab) {
-            0 -> DashboardTab(state)
+            0 -> DashboardTab(state) { selectedTab = 2 }
             1 -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { ClientsTab(state) }
             2 -> SettingsTab(state)
         }
@@ -240,7 +240,7 @@ fun BydHotspotApp() {
 }
 
 @Composable
-private fun DashboardTab(state: HotspotUiState) {
+private fun DashboardTab(state: HotspotUiState, onOpenSettings: () -> Unit) {
     val context = LocalContext.current
     val qrBitmap = remember(state.qrPayload) { QrCodeHelper.generateBitmap(state.qrPayload, 440) }
     val mm = state.remainingSeconds / 60
@@ -356,7 +356,7 @@ private fun DashboardTab(state: HotspotUiState) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ModeButton(
                     title = "ใช้งานต่อเนื่อง",
-                    selected = state.shareMode == ShareMode.PERSISTENT,
+                    selected = state.shareMode == ShareMode.PERSISTENT || !state.canWriteApConfig,
                     accent = EmeraldAccent,
                     modifier = Modifier.weight(1f)
                 ) {
@@ -364,15 +364,21 @@ private fun DashboardTab(state: HotspotUiState) {
                     HotspotStore.savePrefs(context)
                 }
                 ModeButton(
-                    title = "ครั้งเดียว (สุ่มรหัส)",
-                    selected = state.shareMode == ShareMode.ONE_TIME,
-                    accent = AmberAccent,
+                    title = if (state.canWriteApConfig) "ครั้งเดียว (สุ่มรหัส)" else "ครั้งเดียว (รถล็อก)",
+                    selected = state.shareMode == ShareMode.ONE_TIME && state.canWriteApConfig,
+                    accent = if (state.canWriteApConfig) AmberAccent else Color(0xFF475569),
                     modifier = Modifier.weight(1f)
                 ) {
-                    HotspotStore.update {
-                        it.copy(shareMode = ShareMode.ONE_TIME, oneTimePassword = generateOneTimePassword())
+                    if (state.canWriteApConfig) {
+                        HotspotStore.update {
+                            it.copy(shareMode = ShareMode.ONE_TIME, oneTimePassword = generateOneTimePassword())
+                        }
+                        HotspotStore.savePrefs(context)
+                    } else {
+                        HotspotStore.update {
+                            it.copy(lastStatusMessage = "รถรุ่นนี้ล็อกการเปลี่ยนรหัสผ่าน ADB — ใช้โหมดใช้งานต่อเนื่องเพื่อกัน QR สแกนไม่ติด")
+                        }
                     }
-                    HotspotStore.savePrefs(context)
                 }
             }
         }
@@ -396,10 +402,30 @@ private fun DashboardTab(state: HotspotUiState) {
                 fontSize = 14.sp
             )
 
+            if (state.isUsingUnverifiedDefault) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(AmberAccent.copy(alpha = 0.16f))
+                        .border(1.dp, AmberAccent.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                        .clickable { onOpenSettings() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        "⚠ ยังไม่ได้ยืนยันรหัสจริงจากรถ — แตะที่นี่เพื่อไปตั้งค่า/ดึงรหัสจริง",
+                        color = Color(0xFFFDE68A),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 13.sp
+                    )
+                }
+            }
+
             qrBitmap?.let { bmp ->
                 Box(
                     modifier = Modifier
-                        .size(196.dp)
+                        .size(if (state.isUsingUnverifiedDefault) 172.dp else 196.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(Color.White)
                         .padding(8.dp),
@@ -437,7 +463,7 @@ private fun DashboardTab(state: HotspotUiState) {
                     ) {
                         Text(if (showPass) "ซ่อน" else "แสดง", fontSize = 11.sp)
                     }
-                    if (state.shareMode == ShareMode.ONE_TIME) {
+                    if (state.shareMode == ShareMode.ONE_TIME && state.canWriteApConfig) {
                         TextButton(
                             onClick = {
                                 HotspotStore.update { it.copy(oneTimePassword = generateOneTimePassword()) }
@@ -523,6 +549,33 @@ private fun SettingsTab(state: HotspotUiState) {
         ) {
             Text("เครือข่าย Wi-Fi Hotspot", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
 
+            if (state.isUsingUnverifiedDefault || !state.canWriteApConfig) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(AmberAccent.copy(alpha = 0.14f))
+                        .border(1.dp, AmberAccent.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                ) {
+                    val warningText = buildString {
+                        if (state.isUsingUnverifiedDefault) {
+                            append("⚠ ชื่อ/รหัสผ่านยังเป็นค่าเริ่มต้นและยังไม่ยืนยันจากรถ")
+                        }
+                        if (!state.canWriteApConfig) {
+                            if (isNotEmpty()) append("\n")
+                            append("🔒 รถล็อกการเปลี่ยนรหัสผ่าน ADB — โหมดสุ่มรหัส (One-Time) ถูกปิดไว้เพื่อให้ QR ตรงกับรหัสจริงของรถ")
+                        }
+                    }
+                    Text(
+                        warningText,
+                        color = Color(0xFFFDE68A),
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp
+                    )
+                }
+            }
+
             OutlinedTextField(
                 value = ssidInput,
                 onValueChange = { ssidInput = it },
@@ -560,6 +613,7 @@ private fun SettingsTab(state: HotspotUiState) {
                             it.copy(
                                 ssid = cleanSsid,
                                 persistentPassword = cleanPass,
+                                isConfigVerified = true,
                                 autoOffMinutes = autoOffInput.toInt(),
                                 remainingSeconds = autoOffInput.toInt() * 60
                             )
@@ -585,6 +639,24 @@ private fun SettingsTab(state: HotspotUiState) {
                 ) {
                     Text("ตั้งค่ารถ", fontSize = 12.sp)
                 }
+            }
+
+            OutlinedButton(
+                enabled = !busy,
+                onClick = {
+                    busy = true
+                    configNotice = "กำลังดึงชื่อและรหัสจริงจากรถ..."
+                    scope.launch {
+                        val (_, msg) = withContext(Dispatchers.IO) {
+                            AdbHotspotBridge.syncRealHotspotConfigIfPossible(context)
+                        }
+                        configNotice = msg
+                        busy = false
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("ดึงชื่อ/รหัสจริงจากรถ", fontSize = 12.sp, color = CyanAccent)
             }
 
             Text(
