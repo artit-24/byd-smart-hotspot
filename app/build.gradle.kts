@@ -11,8 +11,17 @@ android {
         applicationId = "com.byd.smarthotspot"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "3.1.0"
+        versionCode = 6
+        versionName = "3.1.2"
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {

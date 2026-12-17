@@ -47,6 +47,7 @@ import com.byd.smarthotspot.util.QrCodeHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 private val BgDark = Color(0xFF0B111E)
 private val CardDark = Color(0xFF131C2E)
@@ -425,15 +426,29 @@ private fun AdbSetupTab(state: com.byd.smarthotspot.model.HotspotUiState, contex
                 HotspotStore.savePrefs(context)
                 isBusy = true
                 scope.launch {
-                    val (ok, msg) = withContext(Dispatchers.IO) {
-                        AdbHotspotBridge.connectLocalAdb(context, port)
+                    val result = withTimeoutOrNull(12_000L) {
+                        withContext(Dispatchers.IO) {
+                            AdbHotspotBridge.connectLocalAdb(context, port)
+                        }
                     }
-                    HotspotStore.update {
-                        it.copy(
-                            isAdbConnected = ok,
-                            adbLog = msg,
-                            lastStatusMessage = if (ok) "เชื่อมต่อ ADB สำเร็จ" else "เชื่อมต่อ ADB ไม่สำเร็จ"
-                        )
+                    if (result == null) {
+                        withContext(Dispatchers.IO) { AdbHotspotBridge.disconnect() }
+                        HotspotStore.update {
+                            it.copy(
+                                isAdbConnected = false,
+                                adbLog = "หมดเวลารอเชื่อมต่อ (12 วินาที) — ปิดการเชื่อมต่อเดิมแล้ว\nกรุณากดเชื่อมต่อใหม่อีกครั้ง หรือเช็กป๊อบอัพ Allow",
+                                lastStatusMessage = "เชื่อมต่อ ADB หมดเวลา"
+                            )
+                        }
+                    } else {
+                        val (ok, msg) = result
+                        HotspotStore.update {
+                            it.copy(
+                                isAdbConnected = ok,
+                                adbLog = msg,
+                                lastStatusMessage = if (ok) "เชื่อมต่อ ADB สำเร็จ" else "เชื่อมต่อ ADB ไม่สำเร็จ"
+                            )
+                        }
                     }
                     isBusy = false
                 }

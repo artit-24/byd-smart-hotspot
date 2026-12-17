@@ -17,6 +17,15 @@ object AdbHotspotBridge {
 
     private var cachedDadb: Dadb? = null
     private var cachedPort: Int = -1
+    private val adbLock = Any()
+
+    fun disconnect() {
+        synchronized(adbLock) {
+            runCatching { cachedDadb?.close() }
+            cachedDadb = null
+            cachedPort = -1
+        }
+    }
 
     private fun getOrCreateKeyPair(context: Context): AdbKeyPair {
         val priv = File(context.filesDir, "adbkey")
@@ -37,27 +46,33 @@ object AdbHotspotBridge {
     }
 
     fun connectLocalAdb(context: Context, port: Int = HotspotStore.state.value.adbPort): Pair<Boolean, String> {
+        // Close any stale/half-open socket first so adbd doesn't hang waiting on the old session
+        disconnect()
+
         if (!isPortOpen("127.0.0.1", port)) {
-            cachedDadb = null
             return false to "ไม่พบพอร์ต ADB เปิดอยู่ที่ 127.0.0.1:$port"
         }
 
-        return runCatching {
-            val keyPair = getOrCreateKeyPair(context)
-            val dadb = Dadb.create("127.0.0.1", port, keyPair)
-            val idRes = dadb.shell("id")
-            cachedDadb = dadb
-            cachedPort = port
-
-            // Auto-grant floating widget overlay permission via ADB
+        return synchronized(adbLock) {
             runCatching {
-                dadb.shell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")
-            }
+                val keyPair = getOrCreateKeyPair(context)
+                val dadb = Dadb.create("127.0.0.1", port, keyPair)
+                val idRes = dadb.shell("id")
+                cachedDadb = dadb
+                cachedPort = port
 
-            true to "เชื่อมต่อ Local ADB สำเร็จ!\n${idRes.output.trim()}\n(เปิดสิทธิ์วิดเจ็ตลอยให้อัตโนมัติแล้ว)"
-        }.getOrElse { e ->
-            cachedDadb = null
-            false to "เชื่อมต่อ ADB ไม่สำเร็จ: ${e.javaClass.simpleName} - ${e.message ?: "โปรดกด Allow บนจอรถแล้วลองอีกครั้ง"}"
+                // Auto-grant floating widget overlay permission via ADB
+                runCatching {
+                    dadb.shell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")
+                }
+
+                true to "เชื่อมต่อ Local ADB สำเร็จ!\n${idRes.output.trim()}\n(เปิดสิทธิ์วิดเจ็ตลอยให้อัตโนมัติแล้ว)"
+            }.getOrElse { e ->
+                runCatching { cachedDadb?.close() }
+                cachedDadb = null
+                cachedPort = -1
+                false to "เชื่อมต่อ ADB ไม่สำเร็จ: ${e.javaClass.simpleName} - ${e.message ?: "โปรดกด Allow บนจอรถแล้วลองอีกครั้ง"}"
+            }
         }
     }
 
