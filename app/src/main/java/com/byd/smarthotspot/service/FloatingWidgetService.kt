@@ -20,10 +20,14 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.byd.smarthotspot.MainActivity
 import com.byd.smarthotspot.R
+import com.byd.smarthotspot.model.HotspotMode
 import com.byd.smarthotspot.model.HotspotStore
 import com.byd.smarthotspot.model.ShareMode
 import com.byd.smarthotspot.model.WifiBand
+import com.byd.smarthotspot.model.formatBytes
+import com.byd.smarthotspot.model.formatSpeed
 import com.byd.smarthotspot.model.generateOneTimePassword
+import com.byd.smarthotspot.model.todayDisplayDate
 import com.byd.smarthotspot.util.QrCodeHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,9 +55,19 @@ class FloatingWidgetService : Service() {
     private lateinit var quickPowerBtn: ImageView
     private lateinit var expandToggleBtn: ImageView
 
-    private lateinit var expTitleText: TextView
-    private lateinit var expSubText: TextView
-    private lateinit var expPowerBtn: TextView
+    // 3-Mode Toggles: Bluetooth, Wi-Fi, Wi-Fi Direct
+    private lateinit var btModeBtn: TextView
+    private lateinit var wifiModeBtn: TextView
+    private lateinit var directModeBtn: TextView
+
+    // Wi-Fi Direct Data Telemetry sub-panel
+    private lateinit var speedDownText: TextView
+    private lateinit var speedUpText: TextView
+    private lateinit var usageTodayText: TextView
+    private lateinit var usageTotalText: TextView
+    private lateinit var usageDateRangeText: TextView
+
+    // Quick controls
     private lateinit var bandChip: TextView
     private lateinit var modeChip: TextView
 
@@ -92,7 +106,7 @@ class FloatingWidgetService : Service() {
         fillColor: String,
         strokeColor: String? = null,
         strokeWidthDp: Int = 1,
-        radiusDp: Int = 18
+        radiusDp: Int = 16
     ): GradientDrawable = GradientDrawable().apply {
         setColor(Color.parseColor(fillColor))
         cornerRadius = dp(radiusDp).toFloat()
@@ -121,15 +135,16 @@ class FloatingWidgetService : Service() {
         fillHex: String,
         strokeHex: String,
         textHex: String,
+        textSp: Float = 11f,
         onClick: () -> Unit
     ): TextView = TextView(this).apply {
         text = label
-        textSize = 12f
+        textSize = textSp
         typeface = Typeface.DEFAULT_BOLD
         gravity = Gravity.CENTER
         setTextColor(Color.parseColor(textHex))
-        background = pillDrawable(fillHex, strokeHex, 1, 14)
-        setPadding(dp(12), dp(10), dp(12), dp(10))
+        background = pillDrawable(fillHex, strokeHex, 1, 12)
+        setPadding(dp(8), dp(8), dp(8), dp(8))
         isClickable = true
         setOnClickListener { onClick() }
     }
@@ -154,7 +169,7 @@ class FloatingWidgetService : Service() {
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
                     isDragging = false
-                    true // MUST return true so Android delivers ACTION_MOVE on BYD screen
+                    true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - initialTouchX).toInt()
@@ -207,17 +222,17 @@ class FloatingWidgetService : Service() {
         }
         params = lp
 
-        // Outer luxury obsidian glass card with metallic cyan-teal rim
+        // Outer luxury obsidian-sapphire glass card with champagne-gold / cyan rim
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = gradientPillDrawable("#F00A1324", "#EB111C33", "#8022D3EE", 24)
+            background = gradientPillDrawable("#F5070D1B", "#F0101B33", "#99D4AF37", 24)
             setPadding(dp(12), dp(10), dp(12), dp(10))
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                elevation = dp(12).toFloat()
+                elevation = dp(14).toFloat()
             }
         }
 
-        // ---- COMPACT PILL ROW (also acts as the drag handle!) ----
+        // ---- COMPACT PILL ROW (draggable handle) ----
         compactRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -225,8 +240,9 @@ class FloatingWidgetService : Service() {
 
         val grip = ImageView(this).apply {
             setImageResource(R.drawable.ic_drag_dots)
-            layoutParams = LinearLayout.LayoutParams(dp(20), dp(24)).apply {
-                marginEnd = dp(4)
+            setColorFilter(Color.parseColor("#D4AF37"))
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(22)).apply {
+                marginEnd = dp(5)
             }
         }
 
@@ -235,7 +251,7 @@ class FloatingWidgetService : Service() {
             setColorFilter(Color.WHITE)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(8), dp(8), dp(8), dp(8))
-            background = pillDrawable("#1E293B", "#475569", 1, 20)
+            background = pillDrawable("#162036", "#475569", 1, 20)
             layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
             setOnClickListener { HotspotService.toggleHotspot(this@FloatingWidgetService) }
         }
@@ -258,8 +274,8 @@ class FloatingWidgetService : Service() {
         }
 
         statusText = TextView(this).apply {
-            text = "ปิดอยู่"
-            textSize = 12.5f
+            text = "Wi-Fi Direct • ปิด"
+            textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
         }
@@ -267,8 +283,8 @@ class FloatingWidgetService : Service() {
         statusLine.addView(statusText)
 
         metaText = TextView(this).apply {
-            text = "BYD • 5G • 0"
-            textSize = 10.5f
+            text = "BYD • 5G • 0 เครื่อง"
+            textSize = 10f
             setTextColor(Color.parseColor("#67E8F9"))
         }
         infoCol.addView(statusLine)
@@ -276,10 +292,10 @@ class FloatingWidgetService : Service() {
 
         expandToggleBtn = ImageView(this).apply {
             setImageResource(R.drawable.ic_chevron_down)
-            setColorFilter(Color.parseColor("#0B111E"))
+            setColorFilter(Color.parseColor("#070D1B"))
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(5), dp(5), dp(5), dp(5))
-            background = gradientPillDrawable("#22D3EE", "#10B981", null, 14)
+            background = gradientPillDrawable("#E2B857", "#00E5FF", null, 14)
             layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
             setOnClickListener { toggleExpanded() }
         }
@@ -288,20 +304,18 @@ class FloatingWidgetService : Service() {
         compactRow.addView(quickPowerBtn)
         compactRow.addView(infoCol)
         compactRow.addView(expandToggleBtn)
-
-        // Make the entire compact pill smoothly draggable!
         attachDragListener(compactRow) { toggleExpanded() }
 
-        // ---- EXPANDED LUXURY MINI-DASHBOARD ----
+        // ---- EXPANDED LUXURY CONTROL CENTER ----
         expandedCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             setPadding(dp(2), dp(10), dp(2), dp(2))
-            layoutParams = LinearLayout.LayoutParams(dp(250), LinearLayout.LayoutParams.WRAP_CONTENT)
+            layoutParams = LinearLayout.LayoutParams(dp(292), LinearLayout.LayoutParams.WRAP_CONTENT)
         }
 
         val divider = View(this).apply {
-            setBackgroundColor(Color.parseColor("#2A3A56"))
+            setBackgroundColor(Color.parseColor("#33D4AF37"))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(1)
@@ -309,53 +323,155 @@ class FloatingWidgetService : Service() {
         }
         expandedCol.addView(divider)
 
-        val expHeaderRow = LinearLayout(this).apply {
+        // 1) 3-MODE QUICK TOGGLES: Bluetooth | Wi-Fi | Wi-Fi Direct
+        val modeLabel = TextView(this).apply {
+            text = "โหมดการเชื่อมต่อ"
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#E2B857"))
+            setPadding(dp(2), 0, 0, dp(6))
+        }
+        attachDragListener(modeLabel)
+        expandedCol.addView(modeLabel)
+
+        val radioRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+
+        btModeBtn = makeChipButton("บลูทูธ", "#131F36", "#334155", "#CBD5E1", 11f) {
+            HotspotService.toggleBluetooth(this@FloatingWidgetService)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+        }
+
+        wifiModeBtn = makeChipButton("Wi-Fi", "#131F36", "#334155", "#CBD5E1", 11f) {
+            HotspotService.toggleSystemWifi(this@FloatingWidgetService)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+        }
+
+        directModeBtn = makeChipButton("Wi-Fi Direct", "#131F36", "#334155", "#CBD5E1", 11f) {
+            HotspotStore.update { it.copy(hotspotMode = HotspotMode.WIFI_DIRECT) }
+            HotspotStore.savePrefs(this@FloatingWidgetService)
+            HotspotService.toggleHotspot(this@FloatingWidgetService)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.25f)
+        }
+
+        radioRow.addView(btModeBtn)
+        radioRow.addView(wifiModeBtn)
+        radioRow.addView(directModeBtn)
+        expandedCol.addView(radioRow)
+
+        // 2) WI-FI DIRECT SUB-PANEL: Data Usage, Date Range, Live Download/Upload Speed, Today, Reset
+        val telemetryCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = pillDrawable("#CC0B1426", "#4D00E5FF", 1, 16)
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+
+        val telHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(10))
+            setPadding(0, 0, 0, dp(6))
         }
-        val expTextCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val telTitle = TextView(this).apply {
+            text = "ฮอตสปอต Wi-Fi Direct"
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#E2B857"))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        expTitleText = TextView(this).apply {
-            text = "Hotspot ปิดอยู่"
-            textSize = 13f
+        val resetBtn = TextView(this).apply {
+            text = "รีเซ็ตเริ่มนับใหม่"
+            textSize = 10f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
+            setTextColor(Color.parseColor("#FDA4AF"))
+            background = pillDrawable("#331824", "#F43F5E", 1, 10)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            isClickable = true
+            setOnClickListener { HotspotService.resetUsage(this@FloatingWidgetService) }
         }
-        expSubText = TextView(this).apply {
-            text = "ตัดอัตโนมัติ 10:00"
-            textSize = 11f
+        telHeader.addView(telTitle)
+        telHeader.addView(resetBtn)
+        telemetryCard.addView(telHeader)
+
+        // Speed row: Download & Upload
+        val speedRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(6))
+        }
+        speedDownText = TextView(this).apply {
+            text = "ดาวน์โหลด: 0 B/s"
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#34D399"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        speedUpText = TextView(this).apply {
+            text = "อัปโหลด: 0 B/s"
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#38BDF8"))
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        speedRow.addView(speedDownText)
+        speedRow.addView(speedUpText)
+        telemetryCard.addView(speedRow)
+
+        // Usage row: Today & Total
+        val usageRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(4))
+        }
+        usageTodayText = TextView(this).apply {
+            text = "วันนี้: 0 B"
+            textSize = 10.5f
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        usageTotalText = TextView(this).apply {
+            text = "รวมทั้งหมด: 0 B"
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#FDE68A"))
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        usageRow.addView(usageTodayText)
+        usageRow.addView(usageTotalText)
+        telemetryCard.addView(usageRow)
+
+        usageDateRangeText = TextView(this).apply {
+            text = "ตั้งแต่ ${s.usageStartDate} ถึง ${todayDisplayDate()}"
+            textSize = 9.5f
             setTextColor(Color.parseColor("#94A3B8"))
         }
-        expTextCol.addView(expTitleText)
-        expTextCol.addView(expSubText)
+        telemetryCard.addView(usageDateRangeText)
+        expandedCol.addView(telemetryCard)
 
-        expPowerBtn = TextView(this).apply {
-            text = "เปิด"
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#0B111E"))
-            background = gradientPillDrawable("#22D3EE", "#10B981", null, 14)
-            setPadding(dp(16), dp(8), dp(16), dp(8))
-            setOnClickListener { HotspotService.toggleHotspot(this@FloatingWidgetService) }
-        }
-        expHeaderRow.addView(expTextCol)
-        expHeaderRow.addView(expPowerBtn)
-        // Also draggable from expanded header
-        attachDragListener(expHeaderRow)
-        expandedCol.addView(expHeaderRow)
-
+        // 3) Quick Band / Mode / QR / Fullscreen rows
         val rowChips1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) }
+            ).apply { bottomMargin = dp(6) }
         }
-        bandChip = makeChipButton("คลื่น: 5 GHz", "#16243D", "#334E73", "#67E8F9") {
+        bandChip = makeChipButton("คลื่น: 5 GHz", "#13223B", "#2A446B", "#67E8F9") {
             HotspotStore.update {
                 it.copy(band = if (it.band == WifiBand.BAND_5) WifiBand.BAND_2_4 else WifiBand.BAND_5)
             }
@@ -365,7 +481,7 @@ class FloatingWidgetService : Service() {
                 marginEnd = dp(6)
             }
         }
-        modeChip = makeChipButton("ต่อเนื่อง", "#142A2E", "#2C6B5E", "#6EE7B7") {
+        modeChip = makeChipButton("ต่อเนื่อง", "#102A28", "#10B981", "#6EE7B7") {
             HotspotStore.update {
                 val next = if (it.shareMode == ShareMode.PERSISTENT) ShareMode.ONE_TIME else ShareMode.PERSISTENT
                 it.copy(
@@ -384,14 +500,14 @@ class FloatingWidgetService : Service() {
         val rowChips2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
-        val qrBtn = makeChipButton("QR ด่วน", "#103247", "#22D3EE", "#E0F2FE") {
+        val qrBtn = makeChipButton("QR ด่วน", "#0D2B3E", "#00E5FF", "#E0F2FE") {
             showQuickQrOverlay(layoutType)
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(6)
             }
         }
-        val openFullBtn = makeChipButton("เต็มจอ", "#1E293B", "#475569", "#F1F5F9") {
+        val openFullBtn = makeChipButton("เปิดแอปเต็มจอ", "#1A2336", "#D4AF37", "#FDE68A") {
             val intent = Intent(this@FloatingWidgetService, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
@@ -443,17 +559,17 @@ class FloatingWidgetService : Service() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(22), dp(18), dp(22), dp(16))
-            background = gradientPillDrawable("#F50A1324", "#F5111C33", "#9922D3EE", 28)
+            background = gradientPillDrawable("#F8070D1B", "#F5101B33", "#B3D4AF37", 28)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 elevation = dp(18).toFloat()
             }
         }
 
         val title = TextView(this).apply {
-            text = "สแกนเชื่อมต่อ Wi-Fi"
+            text = "สแกนเชื่อมต่อ ${s.hotspotMode.label}"
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
+            setTextColor(Color.parseColor("#FDE68A"))
             setPadding(0, 0, 0, dp(10))
         }
         val qrFrame = LinearLayout(this).apply {
@@ -467,20 +583,20 @@ class FloatingWidgetService : Service() {
         qrFrame.addView(img)
 
         val ssidTv = TextView(this).apply {
-            text = "ชื่อ: ${s.ssid}"
-            textSize = 14f
+            text = "ชื่อ: ${s.displaySsid}"
+            textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             setPadding(0, dp(10), 0, dp(2))
         }
         val passTv = TextView(this).apply {
-            text = "รหัสผ่าน: ${s.activePassword}"
+            text = "รหัสผ่าน: ${s.displayPassword}"
             textSize = 12.5f
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor("#67E8F9"))
             setPadding(0, 0, 0, dp(12))
         }
-        val closeBtn = makeChipButton("ปิดหน้าต่าง", "#1E293B", "#475569", "#FFFFFF") {
+        val closeBtn = makeChipButton("ปิดหน้าต่าง", "#1E293B", "#D4AF37", "#FFFFFF", 12f) {
             runCatching { windowManager?.removeView(card) }
             qrOverlayView = null
         }.apply {
@@ -506,34 +622,57 @@ class FloatingWidgetService : Service() {
         if (s.isHotspotOn) {
             statusDot.background = pillDrawable("#10B981", null, 0, 5)
             statusText.text = "เปิด • $timerStr"
-            quickPowerBtn.background = gradientPillDrawable("#22D3EE", "#10B981", null, 20)
-            quickPowerBtn.setColorFilter(Color.parseColor("#0B111E"))
-            expTitleText.text = "กำลังปล่อย ${s.band.label}"
-            expSubText.text = "${s.clients.size} เครื่อง • ตัดใน $timerStr"
-            expPowerBtn.text = "ปิด"
-            expPowerBtn.background = pillDrawable("#3B1C26", "#F43F5E", 1, 14)
-            expPowerBtn.setTextColor(Color.parseColor("#FDA4AF"))
+            quickPowerBtn.background = gradientPillDrawable("#00E5FF", "#10B981", null, 20)
+            quickPowerBtn.setColorFilter(Color.parseColor("#070D1B"))
+            metaText.text = "↓${formatSpeed(s.downloadBytesPerSec)} • ↑${formatSpeed(s.uploadBytesPerSec)}"
         } else {
             statusDot.background = pillDrawable("#64748B", null, 0, 5)
             statusText.text = "ปิดอยู่"
-            quickPowerBtn.background = pillDrawable("#1E293B", "#475569", 1, 20)
+            quickPowerBtn.background = pillDrawable("#162036", "#475569", 1, 20)
             quickPowerBtn.setColorFilter(Color.WHITE)
-            expTitleText.text = "Hotspot ปิดอยู่"
-            expSubText.text = "ตัดอัตโนมัติ ${s.autoOffMinutes}:00"
-            expPowerBtn.text = "เปิด"
-            expPowerBtn.background = gradientPillDrawable("#22D3EE", "#10B981", null, 14)
-            expPowerBtn.setTextColor(Color.parseColor("#0B111E"))
+            metaText.text = "${s.hotspotMode.label} • ${s.band.shortLabel}"
         }
 
-        metaText.text = "${s.ssid} • ${s.band.shortLabel} • ${s.clients.size}"
+        // 3-Mode toggle visuals
+        if (s.isBluetoothOn) {
+            btModeBtn.background = pillDrawable("#172554", "#3B82F6", 1, 12)
+            btModeBtn.setTextColor(Color.parseColor("#93C5FD"))
+        } else {
+            btModeBtn.background = pillDrawable("#131F36", "#334155", 1, 12)
+            btModeBtn.setTextColor(Color.parseColor("#94A3B8"))
+        }
+
+        if (s.isSystemWifiOn) {
+            wifiModeBtn.background = pillDrawable("#083344", "#06B6D4", 1, 12)
+            wifiModeBtn.setTextColor(Color.parseColor("#67E8F9"))
+        } else {
+            wifiModeBtn.background = pillDrawable("#131F36", "#334155", 1, 12)
+            wifiModeBtn.setTextColor(Color.parseColor("#94A3B8"))
+        }
+
+        if (s.isHotspotOn && s.hotspotMode == HotspotMode.WIFI_DIRECT) {
+            directModeBtn.background = gradientPillDrawable("#0F3D34", "#1C364A", "#E2B857", 12)
+            directModeBtn.setTextColor(Color.parseColor("#FDE68A"))
+        } else {
+            directModeBtn.background = pillDrawable("#131F36", "#334155", 1, 12)
+            directModeBtn.setTextColor(Color.parseColor("#CBD5E1"))
+        }
+
+        // Telemetry updates
+        speedDownText.text = "ดาวน์โหลด: ${formatSpeed(s.downloadBytesPerSec)}"
+        speedUpText.text = "อัปโหลด: ${formatSpeed(s.uploadBytesPerSec)}"
+        usageTodayText.text = "วันนี้: ${formatBytes(s.usageTodayBytes)}"
+        usageTotalText.text = "รวมทั้งหมด: ${formatBytes(s.usageTotalBytes)}"
+        usageDateRangeText.text = "ตั้งแต่ ${s.usageStartDate} ถึง ${todayDisplayDate()}"
+
         bandChip.text = "คลื่น: ${s.band.label}"
         if (s.shareMode == ShareMode.ONE_TIME) {
             modeChip.text = "ครั้งเดียว"
-            modeChip.background = pillDrawable("#33250B", "#F59E0B", 1, 14)
+            modeChip.background = pillDrawable("#33250B", "#F59E0B", 1, 12)
             modeChip.setTextColor(Color.parseColor("#FCD34D"))
         } else {
             modeChip.text = "ต่อเนื่อง"
-            modeChip.background = pillDrawable("#142A2E", "#10B981", 1, 14)
+            modeChip.background = pillDrawable("#102A28", "#10B981", 1, 12)
             modeChip.setTextColor(Color.parseColor("#6EE7B7"))
         }
     }

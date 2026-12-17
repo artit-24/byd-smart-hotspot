@@ -6,7 +6,6 @@ import android.content.Intent
 import android.provider.Settings
 import com.byd.smarthotspot.model.ConnectedClient
 import com.byd.smarthotspot.model.HotspotStore
-import com.byd.smarthotspot.model.ShareMode
 import com.byd.smarthotspot.model.WifiBand
 import dadb.AdbKeyPair
 import dadb.Dadb
@@ -69,9 +68,9 @@ object AdbHotspotBridge {
         onStep?.invoke("[1/4] ปิดการเชื่อมต่อเดิม...")
         disconnect()
 
-        onStep?.invoke("[2/4] ตรวจสอบพอร์ต 127.0.0.1:$port ...")
+        onStep?.invoke("[2/4] ตรวจสอบพอร์ต Local ADB ...")
         if (!isPortOpen("127.0.0.1", port, 1500)) {
-            return false to "ไม่พบพอร์ต ADB เปิดอยู่ที่ 127.0.0.1:$port"
+            return false to "ไม่พบพอร์ต Local ADB เปิดอยู่ในระบบรถ"
         }
 
         onStep?.invoke("[3/4] เชื่อมต่อ Local ADB...\n(หากมีป๊อบอัพ Allow ให้กด OK บนจอรถ)")
@@ -85,25 +84,30 @@ object AdbHotspotBridge {
                 cachedDadb = dadb
                 cachedPort = port
 
-                // Auto-grant floating widget overlay, route hotspot via main SIM APN & disable HW offload
+                // Auto-grant floating overlay, location (for Wi-Fi Direct), and tether flags
                 runCatching {
                     dadb.shell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")
+                    dadb.shell("pm grant ${context.packageName} android.permission.ACCESS_FINE_LOCATION")
+                    dadb.shell("pm grant ${context.packageName} android.permission.ACCESS_COARSE_LOCATION")
                     dadb.shell("settings put global tether_dun_required 0")
                     dadb.shell("settings put global tether_offload_disabled 1")
                 }
 
                 val tmDisabled = checkTrafficMonitorDisabled(context)
-                HotspotStore.update { it.copy(isTrafficMonitorDisabled = tmDisabled) }
-
-                // Attempt to read real Hotspot SSID/Password from DiLink 3.0
-                val (_, cfgNote) = syncRealHotspotConfigIfPossible(context)
+                val (btOn, wifiOn) = queryRadioStates(context)
+                HotspotStore.update {
+                    it.copy(
+                        isTrafficMonitorDisabled = tmDisabled,
+                        isBluetoothOn = btOn,
+                        isSystemWifiOn = wifiOn
+                    )
+                }
 
                 true to buildString {
                     appendLine("✅ เชื่อมต่อ Local ADB สำเร็จ")
                     appendLine(idRes.output.trim())
-                    appendLine("• เปิดสิทธิ์วิดเจ็ตลอย, dun=0 & offload_disabled=1 แล้ว")
-                    appendLine("• BYD TrafficMonitor: " + if (tmDisabled) "ปิดอยู่ (ปลดล็อกแล้ว)" else "ทำงานอยู่ (ค่าเดิม)")
-                    if (cfgNote.isNotEmpty()) append("• $cfgNote")
+                    appendLine("• เปิดสิทธิ์วิดเจ็ตลอย + Wi-Fi Direct + dun=0 แล้ว")
+                    append("• BYD TrafficMonitor: " + if (tmDisabled) "ปิดอยู่ (ปลดล็อกแล้ว)" else "ทำงานอยู่ (ค่าเดิม)")
                 }.trim()
             }.getOrElse { e ->
                 false to "เชื่อมต่อ ADB ไม่สำเร็จ: ${e.javaClass.simpleName} - ${e.message ?: "โปรดกด Allow บนจอรถแล้วลองอีกครั้ง"}"
@@ -130,10 +134,75 @@ object AdbHotspotBridge {
         return disabledPkgs.contains(TRAFFIC_MONITOR_PKG)
     }
 
+    fun queryRadioStates(context: Context): Pair<Boolean, Boolean> {
+        if (cachedDadb == null) {
+            val s = HotspotStore.state.value
+            return s.isBluetoothOn to s.isSystemWifiOn
+        }
+        val (_, btRaw) = runAdbShell(context, "settings get global bluetooth_on")
+        val (_, wifiRaw) = runAdbShell(context, "settings get global wifi_on")
+        return (btRaw.trim() == "1") to (wifiRaw.trim() == "1")
+    }
+
+    fun toggleBluetooth(context: Context, enable: Boolean): Pair<Boolean, String> {
+        val (ok, connMsg) = if (cachedDadb != null) true to "" else connectLocalAdb(context)
+        if (!ok) return false to connMsg
+        val action = if (enable) "enable" else "disable"
+        val (cmdOk, out) = runAdbShell(context, "svc bluetooth $action")
+        val (btNow, wifiNow) = queryRadioStates(context)
+        HotspotStore.update { it.copy(isBluetoothOn = if (cmdOk) enable else btNow, isSystemWifiOn = wifiNow) }
+        return cmdOk to if (enable) "เปิดบลูทูธแล้ว" else "ปิดบลูทูธแล้ว"
+    }
+
+    fun toggleSystemWifi(context: Context, enable: Boolean): Pair<Boolean, String> {
+        val (ok, connMsg) = if (cachedDadb != null) true to "" else connectLocalAdb(context)
+        if (!ok) return false to connMsg
+        val action = if (enable) "enable" else "disable"
+        val (cmdOk, _) = runAdbShell(context, "svc wifi $action")
+        val (btNow, wifiNow) = queryRadioStates(context)
+        HotspotStore.update { it.copy(isBluetoothOn = btNow, isSystemWifiOn = if (cmdOk) enable else wifiNow) }
+        return cmdOk to if (enable) "เปิด Wi-Fi ของรถแล้ว" else "ปิด Wi-Fi ของรถแล้ว"
+    }
+
+    fun findP2pInterface(context: Context): String? {
+        if (cachedDadb == null) return null
+        val (ok, out) = runAdbShell(context, "ip -o link show | grep -o 'p2p-[^:@ ]*' | head -n 1")
+        if (!ok) return null
+        return out.trim().takeIf { it.startsWith("p2p-") }
+    }
+
+    fun tetherInterface(context: Context, iface: String, enable: Boolean): Pair<Boolean, String> {
+        val (ok, connMsg) = if (cachedDadb != null) true to "" else connectLocalAdb(context)
+        if (!ok) return false to connMsg
+        if (enable) {
+            runAdbShell(context, "svc data enable")
+            runAdbShell(context, "settings put global tether_dun_required 0")
+            runAdbShell(context, "settings put global tether_offload_disabled 1")
+        }
+        val apkPath = getApkPath(context) ?: return false to "ไม่พบพาธ APK"
+        val action = if (enable) "tether" else "untether"
+        val (cmdOk, out) = runAdbShell(
+            context,
+            "CLASSPATH='$apkPath' app_process /system/bin com.byd.smarthotspot.shell.TetherRunner $action '$iface'"
+        )
+        return (cmdOk && out.contains("OK:")) to out
+    }
+
     /**
-     * Disables or re-enables BYD's built-in Data Monitor (com.byd.trafficmonitor).
-     * Completely reversible via `pm enable com.byd.trafficmonitor`.
+     * Reads rxBytes and txBytes for the given interface from /proc/net/dev.
+     * Note: From a connected phone's perspective, car txBytes = phone Download, car rxBytes = phone Upload.
      */
+    fun readInterfaceRxTx(context: Context, iface: String): Pair<Long, Long>? {
+        if (cachedDadb == null || iface.isBlank()) return null
+        val (ok, out) = runAdbShell(context, "grep '$iface:' /proc/net/dev")
+        if (!ok || !out.contains(":")) return null
+        val afterColon = out.substringAfter(":").trim()
+        val cols = afterColon.split(Regex("\\s+"))
+        val rx = cols.getOrNull(0)?.toLongOrNull() ?: return null
+        val tx = cols.getOrNull(8)?.toLongOrNull() ?: return null
+        return rx to tx
+    }
+
     fun setTrafficMonitorUnlocked(context: Context, unlock: Boolean): Pair<Boolean, String> {
         val (ok, connMsg) = if (cachedDadb != null) true to "" else connectLocalAdb(context)
         if (!ok) return false to connMsg
@@ -147,18 +216,8 @@ object AdbHotspotBridge {
             val disabledNow = checkTrafficMonitorDisabled(context)
             HotspotStore.update { it.copy(isTrafficMonitorDisabled = disabledNow) }
 
-            if (disabledNow && HotspotStore.state.value.isHotspotOn) {
-                val apkPath = getApkPath(context)
-                if (!apkPath.isNullOrEmpty()) {
-                    runAdbShell(context, "CLASSPATH='$apkPath' app_process /system/bin com.byd.smarthotspot.shell.TetherRunner stop")
-                    runCatching { Thread.sleep(1500L) }
-                    runAdbShell(context, "svc wifi disable")
-                    runAdbShell(context, "CLASSPATH='$apkPath' app_process /system/bin com.byd.smarthotspot.shell.TetherRunner start")
-                }
-            }
-
             if (disabledNow || pmOk) {
-                true to "✅ ปิด BYD TrafficMonitor + private_dns_mode=off และรีสตาร์ท Hotspot แล้ว\n($pmOut)"
+                true to "✅ ปิด BYD TrafficMonitor + private_dns_mode=off แล้ว\n($pmOut)"
             } else {
                 false to "ปิด BYD TrafficMonitor ไม่สำเร็จ: $pmOut"
             }
@@ -174,88 +233,25 @@ object AdbHotspotBridge {
         }
     }
 
-    /**
-     * Reads real Hotspot SSID & Password from the car's SoftAP configuration via TetherRunner.
-     */
-    fun syncRealHotspotConfigIfPossible(context: Context): Pair<Boolean, String> {
-        if (cachedDadb == null) {
-            val (ok, msg) = connectLocalAdb(context)
-            if (!ok) return false to "ยังไม่ได้เชื่อมต่อ ADB: $msg"
-        }
-        val apkPath = getApkPath(context)
-            ?: return false to "ไม่พบพาธ APK สำหรับดึงชื่อ/รหัสจากรถ"
-        val (ok, out) = runAdbShell(
-            context,
-            "CLASSPATH='$apkPath' app_process /system/bin com.byd.smarthotspot.shell.TetherRunner getconfig"
-        )
-        if (ok && out.contains("OK_CFG:")) {
-            val raw = out.substringAfter("OK_CFG:").trim()
-            val parts = raw.split("\t")
-            val realSsid = parts.getOrNull(0)?.trim().orEmpty()
-            val realPass = parts.getOrNull(1)?.trim().orEmpty()
-            if (realSsid.isNotEmpty() && realPass.length >= 8) {
-                HotspotStore.update {
-                    it.copy(
-                        ssid = realSsid,
-                        persistentPassword = realPass,
-                        isConfigVerified = true
-                    )
-                }
-                HotspotStore.savePrefs(context)
-                return true to "ดึงชื่อ/รหัสจริงจากรถสำเร็จ: $realSsid ✅"
-            }
-            return false to "รถส่งค่าชื่อ/รหัสไม่สมบูรณ์ ($raw) — กรุณากรอกให้ตรงกับหน้าตั้งค่ารถ"
-        }
-        return false to "ระบบรถล็อกการอ่านชื่อ/รหัสผ่าน ADB — กรุณากรอกชื่อและรหัสให้ตรงกับหน้า 'ตั้งค่ารถ'"
-    }
-
-    /**
-     * Pushes custom SSID, Password, and Band to the car's SoftAP via TetherRunner.
-     * Reports honestly when DiLink 3.0 restricts SoftAP modification from ADB.
-     */
     fun applyHotspotConfig(
         context: Context,
         ssid: String,
         password: String,
-        band: WifiBand,
-        restartIfRunning: Boolean = true
+        band: WifiBand
     ): Pair<Boolean, String> {
         if (cachedDadb == null) {
-            return false to "บันทึกค่าลง QR Code แล้ว — กด 'ตั้งค่ารถ' เพื่อตั้งชื่อ/รหัสของรถให้ตรงกันเพื่อให้สแกนติด"
+            return false to "บันทึกชื่อ/รหัสลงแอปแล้ว"
         }
-        val apkPath = getApkPath(context) ?: return false to "บันทึกค่าลง QR Code แล้ว (ไม่พบพาธ APK)"
+        val apkPath = getApkPath(context) ?: return false to "บันทึกชื่อ/รหัสลงแอปแล้ว"
         val safeSsid = ssid.replace("'", "").trim()
         val safePass = password.replace("'", "").trim()
         val bandArg = if (band == WifiBand.BAND_5) "5" else "2"
         val cmd = "CLASSPATH='$apkPath' app_process /system/bin com.byd.smarthotspot.shell.TetherRunner config '$safeSsid' '$safePass' $bandArg"
         val (ok, out) = runAdbShell(context, cmd)
         return if (ok && out.contains("OK:")) {
-            HotspotStore.update {
-                it.copy(
-                    isConfigVerified = true,
-                    canWriteApConfig = true
-                )
-            }
-            HotspotStore.savePrefs(context)
-
-            if (restartIfRunning && HotspotStore.state.value.isHotspotOn) {
-                runAdbShell(context, "CLASSPATH='$apkPath' app_process /system/bin com.byd.smarthotspot.shell.TetherRunner stop")
-                runCatching { Thread.sleep(1500L) }
-                runAdbShell(context, "svc wifi disable")
-                runAdbShell(context, "CLASSPATH='$apkPath' app_process /system/bin com.byd.smarthotspot.shell.TetherRunner start")
-                true to "อัปเดตชื่อ '$safeSsid' และรีสตาร์ท Hotspot ใหม่สำเร็จ ✅"
-            } else {
-                true to "อัปเดตชื่อ '$safeSsid' และรหัสผ่านไปยังระบบรถสำเร็จ ✅"
-            }
+            true to "อัปเดตชื่อ '$safeSsid' และรหัสผ่านไปยังระบบรถสำเร็จ ✅"
         } else {
-            HotspotStore.update {
-                it.copy(
-                    canWriteApConfig = false,
-                    shareMode = ShareMode.PERSISTENT
-                )
-            }
-            HotspotStore.savePrefs(context)
-            false to "บันทึกค่าลง QR Code แล้ว — กด 'ตั้งค่ารถ' เพื่อตั้งชื่อ/รหัสของรถให้ตรงกันเพื่อให้สแกนติด (DiLink 3.0 ล็อกการเปลี่ยนชื่อจาก ADB)"
+            false to "บันทึกชื่อ '$safeSsid' ลงแอปแล้ว (โหมด Wi-Fi Direct จะใช้ชื่อ/รหัสนี้ทันทีตอนกดเปิด)"
         }
     }
 
@@ -288,27 +284,33 @@ object AdbHotspotBridge {
         val (_, idOut) = runAdbShell(context, "id")
         val (_, simData) = runAdbShell(context, "settings get global mobile_data")
         val (_, wifiOn) = runAdbShell(context, "settings get global wifi_on")
+        val (_, btOn) = runAdbShell(context, "settings get global bluetooth_on")
         val (_, dun) = runAdbShell(context, "settings get global tether_dun_required")
         val (_, offload) = runAdbShell(context, "settings get global tether_offload_disabled")
-        val (_, privDns) = runAdbShell(context, "settings get global private_dns_mode")
         val (_, ipFwd) = runAdbShell(context, "cat /proc/sys/net/ipv4/ip_forward")
         val (pingOk, _) = runAdbShell(context, "ping -c 1 -W 2 8.8.8.8")
+        val (_, p2pIp) = runAdbShell(context, "ip addr show | grep -A 3 'p2p-' | head -n 12")
         val (_, wlanIp) = runAdbShell(context, "ip addr show wlan0 | grep 'inet '")
-        val (_, neighWlan) = runAdbShell(context, "ip neigh show dev wlan0")
-        val (_, netDev) = runAdbShell(context, "grep -E 'wlan0|rmnet_data0' /proc/net/dev")
-        val tmDisabled = checkTrafficMonitorDisabled(context)
-        HotspotStore.update { it.copy(isTrafficMonitorDisabled = tmDisabled) }
+        val (_, tetherInfo) = runAdbShell(
+            context,
+            "dumpsys connectivity | grep -i -E 'TetheredState|p2p-|Upstream wanted|Current upstream|lastError' | grep -v 'getForwardedStats' | head -n 16"
+        )
+        val (_, neighAll) = runAdbShell(context, "ip neigh show | grep -E '192\\.168\\.(43|49)\\.'")
+        val (_, netDev) = runAdbShell(context, "grep -E 'p2p-|wlan0|rmnet_data0' /proc/net/dev")
 
         return buildString {
-            appendLine("=== BYD Smart Hotspot Diagnostics ===")
+            appendLine("=== BYD Smart Hotspot Wi-Fi Direct Diagnostics ===")
             appendLine("ADB: $idOut")
-            appendLine("data=$simData | wifi_on=$wifiOn | dun=$dun | offload_dis=$offload | dns=$privDns | fwd=$ipFwd")
-            appendLine("ping=" + (if (pingOk) "OK" else "FAIL") + " | TrafficMonitor=" + (if (tmDisabled) "DISABLED" else "ENABLED"))
+            appendLine("data=$simData | wifi=$wifiOn | bt=$btOn | dun=$dun | offload_dis=$offload | fwd=$ipFwd | ping=" + (if (pingOk) "OK" else "FAIL"))
+            appendLine("\n--- p2p Interface ---")
+            appendLine(p2pIp.ifEmpty { "none" })
             appendLine("wlan0: " + wlanIp.ifEmpty { "none" })
+            appendLine("\n--- Tethering ---")
+            appendLine(tetherInfo)
             appendLine("\n--- NetDev (rx/tx) ---")
             appendLine(netDev)
-            appendLine("\n--- Neigh (wlan0) ---")
-            appendLine(neighWlan)
+            appendLine("\n--- Connected Neigh (43/49) ---")
+            appendLine(neighAll.ifEmpty { "none" })
         }.trim()
     }
 
@@ -331,10 +333,6 @@ object AdbHotspotBridge {
             runAdbShell(context, "svc data enable")
             runAdbShell(context, "settings put global tether_dun_required 0")
             runAdbShell(context, "settings put global tether_offload_disabled 1")
-            // Best-effort push custom SSID/pass/band before starting only if writable
-            if (HotspotStore.state.value.canWriteApConfig) {
-                applyHotspotConfig(context, ssid, password, band, restartIfRunning = false)
-            }
         }
 
         val apkPath = getApkPath(context)
@@ -367,14 +365,14 @@ object AdbHotspotBridge {
             if (line.contains("REACHABLE") || line.contains("STALE") || line.contains("DELAY")) {
                 val parts = line.trim().split(Regex("\\s+"))
                 val ip = parts.firstOrNull() ?: return@forEachIndexed
-                if (ip.startsWith("192.168.43.") || ip.startsWith("192.168.")) {
+                if (ip.startsWith("192.168.49.") || ip.startsWith("192.168.43.") || ip.startsWith("192.168.")) {
                     val llIdx = parts.indexOf("lladdr")
                     val mac = if (llIdx != -1 && llIdx + 1 < parts.size) parts[llIdx + 1] else "unknown"
                     clients.add(
                         ConnectedClient(
                             macOrId = mac,
                             ip = ip,
-                            deviceName = "อุปกรณ์ที่เชื่อมต่อ #${idx + 1}"
+                            deviceName = "อุปกรณ์ที่เชื่อมต่อ #${clients.size + 1}"
                         )
                     )
                 }
@@ -399,12 +397,5 @@ object AdbHotspotBridge {
             val ok = runCatching { context.startActivity(intent) }.isSuccess
             if (ok) return
         }
-    }
-
-    fun openDeveloperSettings(context: Context) {
-        val intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        runCatching { context.startActivity(intent) }
     }
 }

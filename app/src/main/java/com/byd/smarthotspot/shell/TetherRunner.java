@@ -8,7 +8,7 @@ import java.lang.reflect.Method;
 
 /**
  * Executed via Local ADB shell (uid=2000) using app_process:
- *   CLASSPATH=<apk> app_process /system/bin com.byd.smarthotspot.shell.TetherRunner start|stop|getconfig|config <ssid> <pass> <2|5>|inspect
+ *   CLASSPATH=<apk> app_process /system/bin com.byd.smarthotspot.shell.TetherRunner start|stop|tether <iface>|untether <iface>|getconfig|config <ssid> <pass> <2|5>|inspect
  */
 public class TetherRunner {
 
@@ -29,6 +29,22 @@ public class TetherRunner {
                 Object cm = getSystemInterface("connectivity", "android.net.IConnectivityManager$Stub");
                 boolean invoked = invokeStopTethering(cm);
                 System.out.println(invoked ? "OK: stopTethering requested" : "ERR: stopTethering not found");
+            } else if ("tether".equals(action)) {
+                if (args.length < 2) {
+                    System.out.println("ERR: missing iface");
+                    return;
+                }
+                Object cm = getSystemInterface("connectivity", "android.net.IConnectivityManager$Stub");
+                int code = invokeTetherIface(cm, args[1].trim(), true);
+                System.out.println(code == 0 ? "OK: tethered " + args[1] : "ERR: tether(" + args[1] + ") code=" + code);
+            } else if ("untether".equals(action)) {
+                if (args.length < 2) {
+                    System.out.println("ERR: missing iface");
+                    return;
+                }
+                Object cm = getSystemInterface("connectivity", "android.net.IConnectivityManager$Stub");
+                int code = invokeTetherIface(cm, args[1].trim(), false);
+                System.out.println(code == 0 ? "OK: untethered " + args[1] : "ERR: untether(" + args[1] + ") code=" + code);
             } else if ("getconfig".equals(action)) {
                 Object wm = getSystemInterface("wifi", "android.net.wifi.IWifiManager$Stub");
                 WifiConfiguration cfg = invokeGetWifiApConfig(wm);
@@ -75,6 +91,25 @@ public class TetherRunner {
             Throwable cause = (t.getCause() != null) ? t.getCause() : t;
             System.out.println("ERR: " + cause.getClass().getSimpleName() + ": " + cause.getMessage());
         }
+    }
+
+    private static int invokeTetherIface(Object cm, String iface, boolean enable) throws Exception {
+        String methodName = enable ? "tether" : "untether";
+        for (Method m : cm.getClass().getMethods()) {
+            if (!methodName.equals(m.getName())) continue;
+            Class<?>[] p = m.getParameterTypes();
+            Object res = null;
+            if (p.length == 2 && p[0] == String.class && p[1] == String.class) {
+                res = m.invoke(cm, iface, "com.android.shell");
+            } else if (p.length == 1 && p[0] == String.class) {
+                res = m.invoke(cm, iface);
+            } else {
+                continue;
+            }
+            if (res instanceof Integer) return (Integer) res;
+            return 0;
+        }
+        throw new NoSuchMethodException(methodName + "(String) not found");
     }
 
     private static void inspectService(String serviceName, String stubClassName, boolean printAll) {
