@@ -50,12 +50,20 @@ object AdbHotspotBridge {
         }.getOrDefault(false)
     }
 
+    private fun getApkPath(context: Context): String? {
+        val (_, pathRaw) = runAdbShell(context, "pm path ${context.packageName}")
+        return pathRaw.lineSequence()
+            .firstOrNull { it.startsWith("package:") }
+            ?.removePrefix("package:")
+            ?.trim()
+    }
+
     fun connectLocalAdb(
         context: Context,
         port: Int = HotspotStore.state.value.adbPort,
         onStep: ((String) -> Unit)? = null
     ): Pair<Boolean, String> {
-        onStep?.invoke("[1/4] ปิดการเชื่อมต่อเดิม (ถ้ามี)...")
+        onStep?.invoke("[1/4] ปิดการเชื่อมต่อเดิม...")
         disconnect()
 
         onStep?.invoke("[2/4] ตรวจสอบพอร์ต 127.0.0.1:$port ...")
@@ -63,22 +71,32 @@ object AdbHotspotBridge {
             return false to "ไม่พบพอร์ต ADB เปิดอยู่ที่ 127.0.0.1:$port"
         }
 
-        onStep?.invoke("[3/4] สร้าง/อ่านกุญแจ RSA และเชื่อมต่อ ADB...\n(หากมีป๊อบอัพ Allow ให้กด OK บนจอรถ)")
+        onStep?.invoke("[3/4] เชื่อมต่อ Local ADB...\n(หากมีป๊อบอัพ Allow ให้กด OK บนจอรถ)")
         val executor = Executors.newSingleThreadExecutor()
         val future = executor.submit<Pair<Boolean, String>> {
             runCatching {
                 val keyPair = getOrCreateKeyPair(context)
                 val dadb = Dadb.create("127.0.0.1", port, keyPair)
-                onStep?.invoke("[4/4] ยืนยันสิทธิ์ด้วยคำสั่ง id ...")
+                onStep?.invoke("[4/4] ยืนยันสิทธิ์และตั้งค่าเริ่มต้น...")
                 val idRes = dadb.shell("id")
                 cachedDadb = dadb
                 cachedPort = port
 
+                // Auto-grant floating widget overlay & route hotspot via main SIM APN
                 runCatching {
                     dadb.shell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")
+                    dadb.shell("settings put global tether_dun_required 0")
                 }
 
-                true to "เชื่อมต่อ Local ADB สำเร็จ!\n${idRes.output.trim()}\n(เปิดสิทธิ์วิดเจ็ตลอยให้อัตโนมัติแล้ว)"
+                // Attempt to read real Hotspot SSID/Password from DiLink 3.0
+                val cfgNote = syncRealHotspotConfigIfPossible(context)
+
+                true to buildString {
+                    appendLine("✅ เชื่อมต่อ Local ADB สำเร็จ")
+                    appendLine(idRes.output.trim())
+                    appendLine("• เปิดสิทธิ์วิดเจ็ตลอย & tether_dun_required=0 แล้ว")
+                    if (cfgNote.isNotEmpty()) append(cfgNote)
+                }.trim()
             }.getOrElse { e ->
                 false to "เชื่อมต่อ ADB ไม่สำเร็จ: ${e.javaClass.simpleName} - ${e.message ?: "โปรดกด Allow บนจอรถแล้วลองอีกครั้ง"}"
             }
@@ -95,6 +113,52 @@ object AdbHotspotBridge {
             false to "เชื่อมต่อ ADB ผิดพลาด: ${e.javaClass.simpleName} - ${e.message}"
         } finally {
             executor.shutdownNow()
+        }
+    }
+
+    private fun syncRealHotspotConfigIfPossible(context: Context): String {
+        val apkPath = getApkPath(context) ?: return ""
+        val (ok, out) = runAdbShell(
+            context,
+            "CLASSPATH='$apkPath' app_process /system/bin com.byd.smarthotspot.shell.TetherRunner getconfig"
+        )
+        if (ok && out.contains("OK_CFG:")) {
+            val raw = out.substringAfter("OK_CFG:").trim()
+            val parts = raw.split("\t")
+            val realSsid = parts.getOrNull(0)?.trim().orEmpty()
+            val realPass = parts.getOrNull(1)?.trim().orEmpty()
+            if (realSsid.isNotEmpty() && realPass.length >= 8) {
+                HotspotStore.update { it.copy(ssid = realSsid, persistentPassword = realPass) }
+                HotspotStore.savePrefs(context)
+                return "• ซิงค์ชื่อ Wi-Fi จริงจากรถแล้ว: $realSsid"
+            }
+        }
+        return ""
+    }
+
+    /**
+     * Attempts to push custom SSID, Password, and Band directly to the car's SoftAP via TetherRunner.
+     * Falls back cleanly with a clear message if DiLink 3.0 restricts uid=2000 from modifying SoftAP config.
+     */
+    fun applyHotspotConfig(
+        context: Context,
+        ssid: String,
+        password: String,
+        band: WifiBand
+    ): Pair<Boolean, String> {
+        if (cachedDadb == null) {
+            return false to "บันทึกในแอปแล้ว (ยังไม่ได้เชื่อม ADB — กดเปิดหน้าตั้งค่ารถเพื่อตั้งชื่อ/รหัสให้ตรงกัน)"
+        }
+        val apkPath = getApkPath(context) ?: return false to "บันทึกในแอปแล้ว (ไม่พบพาธ APK สำหรับส่งค่าไปยังรถ)"
+        val safeSsid = ssid.replace("'", "").trim()
+        val safePass = password.replace("'", "").trim()
+        val bandArg = if (band == WifiBand.BAND_5) "5" else "2"
+        val cmd = "CLASSPATH='$apkPath' app_process /system/bin com.byd.smarthotspot.shell.TetherRunner config '$safeSsid' '$safePass' $bandArg"
+        val (ok, out) = runAdbShell(context, cmd)
+        return if (ok && out.contains("OK:")) {
+            true to "อัปเดตชื่อ '$safeSsid' และรหัสผ่านไปยังระบบรถสำเร็จ ✅"
+        } else {
+            false to "บันทึกในแอปแล้ว แต่ระบบ DiLink 3.0 จำกัดสิทธิ์การเปลี่ยนชื่อจาก ADB\n($out)\n→ กดปุ่ม 'เปิดหน้าตั้งค่า Hotspot ของรถ' เพื่อกรอกให้ตรงกัน"
         }
     }
 
@@ -115,13 +179,13 @@ object AdbHotspotBridge {
             val out = (res.output + res.errorOutput).trim()
             (res.exitCode == 0) to out.ifEmpty { "(ไม่มีข้อความตอบกลับ, exit=${res.exitCode})" }
         }.getOrElse { e ->
-            cachedDadb = null
+            disconnect()
             false to "รันคำสั่งไม่สำเร็จ: ${e.message}"
         }
     }
 
     fun runDiagnostics(context: Context): String {
-        val (ok, connMsg) = connectLocalAdb(context)
+        val (ok, connMsg) = if (cachedDadb != null) true to "" else connectLocalAdb(context)
         if (!ok) return connMsg
 
         val (_, ver) = runAdbShell(context, "getprop ro.build.version.release")
@@ -130,7 +194,7 @@ object AdbHotspotBridge {
         val (_, simData) = runAdbShell(context, "settings get global mobile_data")
         val (_, dun) = runAdbShell(context, "settings get global tether_dun_required")
         val (pingOk, pingOut) = runAdbShell(context, "ping -c 1 -W 2 8.8.8.8")
-        val (_, connInfo) = runAdbShell(context, "dumpsys connectivity | grep -i -E 'Active default|Tethered|upstream|rmnet' | head -n 10")
+        val (_, connInfo) = runAdbShell(context, "dumpsys connectivity | grep -i -E 'TetheredState|Upstream wanted|Current upstream|rmnet_data0' | head -n 8")
         val (_, arp) = runAdbShell(context, "ip neigh show | head -n 8")
 
         return buildString {
@@ -138,17 +202,13 @@ object AdbHotspotBridge {
             appendLine("รุ่น: $model | Android: $ver (SDK $sdk)")
             appendLine("mobile_data=$simData | tether_dun_required=$dun")
             appendLine("เน็ตจากซิมรถ (ping 8.8.8.8): " + if (pingOk) "ผ่าน ✅" else "ไม่ผ่าน ❌ ($pingOut)")
-            appendLine("--- Connectivity ---")
+            appendLine("--- Tethering ---")
             appendLine(connInfo.ifEmpty { "ไม่มีข้อมูล" })
             appendLine("--- อุปกรณ์ที่เชื่อมอยู่ (ARP) ---")
             appendLine(arp.ifEmpty { "ยังไม่มีอุปกรณ์เชื่อมต่อ" })
         }.trim()
     }
 
-    /**
-     * Starts or stops real SIM-to-Wi-Fi Hotspot tethering on BYD DiLink 3.0 (Android 10)
-     * using TetherRunner via `app_process` under uid=2000 (shell), without requiring root.
-     */
     fun setHotspotEnabled(
         context: Context,
         enable: Boolean,
@@ -163,37 +223,31 @@ object AdbHotspotBridge {
         }
         if (!ok) return false to connMsg
 
-        // 1. Ensure cellular mobile data is enabled & route Hotspot via normal SIM APN (no separate DUN APN)
         if (enable) {
             runAdbShell(context, "svc data enable")
             runAdbShell(context, "settings put global tether_dun_required 0")
+            // Best-effort push custom SSID/pass/band before starting
+            applyHotspotConfig(context, ssid, password, band)
         }
 
-        // 2. Locate our APK path to invoke TetherRunner via app_process
-        val (_, pathRaw) = runAdbShell(context, "pm path ${context.packageName}")
-        val apkPath = pathRaw.lineSequence()
-            .firstOrNull { it.startsWith("package:") }
-            ?.removePrefix("package:")
-            ?.trim()
-
+        val apkPath = getApkPath(context)
         if (!apkPath.isNullOrEmpty()) {
             val action = if (enable) "start" else "stop"
             val cmd = "CLASSPATH='$apkPath' app_process /system/bin com.byd.smarthotspot.shell.TetherRunner $action"
             val (tetherOk, tetherOut) = runAdbShell(context, cmd)
             if (tetherOk && tetherOut.contains("OK:")) {
                 val label = if (enable) {
-                    "เปิดแชร์เน็ตซิมเป็น Wi-Fi Hotspot สำเร็จ (Tethering)"
+                    "เปิดแชร์เน็ตซิมเป็น Wi-Fi สำเร็จ"
                 } else {
                     "ปิด Wi-Fi Hotspot สำเร็จ"
                 }
-                return true to "$label\n$tetherOut"
+                return true to label
             } else {
-                // Report exact output for diagnostics and fall back to System Hotspot Settings
-                return false to "สั่ง TetherRunner ไม่ผ่าน: $tetherOut\n→ กำลังเปิดหน้าตั้งค่า Hotspot ของรถให้แทน"
+                return false to "สั่ง TetherRunner ไม่ผ่าน: $tetherOut"
             }
         }
 
-        return false to "ไม่พบพาธ APK สำหรับรัน TetherRunner\n→ กำลังเปิดหน้าตั้งค่า Hotspot ของรถให้แทน"
+        return false to "ไม่พบพาธ APK สำหรับรัน TetherRunner"
     }
 
     fun getConnectedClients(context: Context): List<ConnectedClient> {

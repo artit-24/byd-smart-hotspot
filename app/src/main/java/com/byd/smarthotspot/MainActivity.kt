@@ -33,10 +33,13 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import com.byd.smarthotspot.model.HotspotStore
+import com.byd.smarthotspot.model.HotspotUiState
 import com.byd.smarthotspot.model.ShareMode
 import com.byd.smarthotspot.model.WifiBand
 import com.byd.smarthotspot.model.generateOneTimePassword
@@ -47,10 +50,9 @@ import com.byd.smarthotspot.util.QrCodeHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
-private val BgDark = Color(0xFF0B111E)
-private val CardDark = Color(0xFF131C2E)
+private val BgDark = Color(0xFF0A101D)
+private val CardDark = Color(0xFF121C2E)
 private val CyanAccent = Color(0xFF06B6D4)
 private val EmeraldAccent = Color(0xFF10B981)
 private val AmberAccent = Color(0xFFF59E0B)
@@ -59,7 +61,7 @@ class MainActivity : ComponentActivity() {
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* Optional notification permission */ }
+    ) { /* optional notification permission */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -73,14 +75,12 @@ class MainActivity : ComponentActivity() {
         }
 
         val initialState = HotspotStore.state.value
-        HotspotStore.update { it.copy(isAdbConnected = AdbHotspotBridge.isConnected()) }
-
         if (initialState.backgroundServiceEnabled) {
             HotspotService.start(this)
         }
-        if (initialState.floatingWidgetEnabled && Settings.canDrawOverlays(this)) {
-            FloatingWidgetService.start(this)
-        }
+
+        // Automatically trigger Local ADB connection on launch so "Allow ADB debugging" pops up immediately!
+        autoConnectAdbOnLaunch()
 
         setContent {
             MaterialTheme(
@@ -97,11 +97,45 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    private fun autoConnectAdbOnLaunch() {
+        if (AdbHotspotBridge.isConnected()) {
+            HotspotStore.update { it.copy(isAdbConnected = true, isAdbConnecting = false) }
+            if (HotspotStore.state.value.floatingWidgetEnabled && Settings.canDrawOverlays(this)) {
+                FloatingWidgetService.start(this)
+            }
+            return
+        }
+        val port = HotspotStore.state.value.adbPort
+        HotspotStore.update {
+            it.copy(
+                isAdbConnecting = true,
+                adbLog = "กำลังขอสิทธิ์ Local ADB อัตโนมัติ (127.0.0.1:$port)..."
+            )
+        }
+        lifecycleScope.launch {
+            val (ok, msg) = withContext(Dispatchers.IO) {
+                AdbHotspotBridge.connectLocalAdb(this@MainActivity, port) { step ->
+                    HotspotStore.update { it.copy(adbLog = step) }
+                }
+            }
+            HotspotStore.update {
+                it.copy(
+                    isAdbConnected = ok,
+                    isAdbConnecting = false,
+                    adbLog = msg,
+                    lastStatusMessage = if (ok) "เชื่อมต่อ ADB สำเร็จ" else "โหมดปกติ (ไม่พบ ADB)"
+                )
+            }
+            if (HotspotStore.state.value.floatingWidgetEnabled && Settings.canDrawOverlays(this@MainActivity)) {
+                FloatingWidgetService.start(this@MainActivity)
+            }
+        }
+    }
 }
 
 @Composable
 fun BydHotspotApp() {
-    val context = LocalContext.current
     val state by HotspotStore.state.collectAsState()
     var selectedTab by remember { mutableIntStateOf(0) }
     val tabs = listOf("หน้าหลัก", "อุปกรณ์", "ADB", "ตั้งค่า")
@@ -110,9 +144,9 @@ fun BydHotspotApp() {
         modifier = Modifier
             .fillMaxSize()
             .background(BgDark)
-            .padding(16.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
-        // Header
+        // Compact Top Bar + Tabs on one single row for DiLink 3.0 landscape!
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -121,227 +155,283 @@ fun BydHotspotApp() {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(11.dp))
                         .background(Brush.linearGradient(listOf(CyanAccent, EmeraldAccent))),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.Wifi, contentDescription = null, tint = BgDark)
+                    Icon(Icons.Default.Wifi, contentDescription = null, tint = BgDark, modifier = Modifier.size(20.dp))
                 }
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(10.dp))
                 Column {
-                    Text("BYD Smart Hotspot", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Color.White)
+                    Text("BYD Smart Hotspot", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color.White)
                     Text(
-                        if (state.isAdbConnected) "ADB Connected (เต็มระบบ)" else "โหมดปกติ (ไม่ปลดล็อค ADB)",
-                        fontSize = 12.sp,
-                        color = if (state.isAdbConnected) EmeraldAccent else AmberAccent
+                        when {
+                            state.isAdbConnecting -> "กำลังเชื่อมต่อ ADB..."
+                            state.isAdbConnected -> "ADB Connected (เต็มระบบ)"
+                            else -> "โหมดปกติ (ไม่ปลดล็อค ADB)"
+                        },
+                        fontSize = 11.sp,
+                        color = when {
+                            state.isAdbConnecting -> CyanAccent
+                            state.isAdbConnected -> EmeraldAccent
+                            else -> AmberAccent
+                        }
                     )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(CardDark)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                tabs.forEachIndexed { idx, title ->
+                    val active = selectedTab == idx
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (active) CyanAccent else Color.Transparent)
+                            .clickable { selectedTab = idx }
+                            .padding(horizontal = 16.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            title,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (active) BgDark else Color(0xFFCBD5E1)
+                        )
+                    }
                 }
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
 
-        // Tab Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(CardDark)
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            tabs.forEachIndexed { idx, title ->
-                val active = selectedTab == idx
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (active) CyanAccent else Color.Transparent)
-                        .clickable { selectedTab = idx }
-                        .padding(vertical = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        title,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (active) BgDark else Color(0xFFCBD5E1)
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(16.dp))
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            when (selectedTab) {
-                0 -> DashboardTab(state, context)
-                1 -> ClientsTab(state)
-                2 -> AdbSetupTab(state, context)
-                3 -> SettingsTab(state, context)
-            }
+        when (selectedTab) {
+            0 -> DashboardTab(state)
+            1 -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { ClientsTab(state) }
+            2 -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { AdbSetupTab(state) }
+            3 -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { SettingsTab(state) }
         }
     }
 }
 
 @Composable
-private fun DashboardTab(state: com.byd.smarthotspot.model.HotspotUiState, context: android.content.Context) {
-    val qrBitmap = remember(state.qrPayload) { QrCodeHelper.generateBitmap(state.qrPayload, 460) }
+private fun DashboardTab(state: HotspotUiState) {
+    val context = LocalContext.current
+    val qrBitmap = remember(state.qrPayload) { QrCodeHelper.generateBitmap(state.qrPayload, 440) }
     val mm = state.remainingSeconds / 60
     val ss = state.remainingSeconds % 60
-    var showPass by remember { mutableStateOf(false) }
+    var showPass by remember { mutableStateOf(true) }
 
-    // Power & Status Card
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(CardDark)
-            .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(22.dp))
-            .padding(20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+    // Single-screen 2-column Split Layout (zero scrolling on DiLink 3.0 landscape!)
+    Row(
+        modifier = Modifier.fillMaxSize(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Box(
+        // LEFT COLUMN: Power Button + Mini KPIs + Band & Mode Toggles
+        Column(
             modifier = Modifier
-                .size(116.dp)
-                .clip(CircleShape)
-                .background(
-                    if (state.isHotspotOn) Brush.linearGradient(listOf(CyanAccent, EmeraldAccent))
-                    else Brush.linearGradient(listOf(Color(0xFF1E293B), Color(0xFF334155)))
-                )
-                .clickable { HotspotService.toggleHotspot(context) },
-            contentAlignment = Alignment.Center
+                .weight(1.05f)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(20.dp))
+                .background(CardDark)
+                .border(1.dp, Color(0xFF1E2D45), RoundedCornerShape(20.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    Icons.Default.PowerSettingsNew,
-                    contentDescription = "Power",
-                    tint = if (state.isHotspotOn) BgDark else Color.White,
-                    modifier = Modifier.size(38.dp)
-                )
-                Text(
-                    if (state.isHotspotOn) "ปิดใช้งาน" else "เปิดใช้งาน",
-                    color = if (state.isHotspotOn) BgDark else Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp
-                )
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Text(state.lastStatusMessage, color = Color(0xFF94A3B8), fontSize = 12.sp)
-        Spacer(Modifier.height(12.dp))
-
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            InfoPill("คลื่นความถี่", state.band.label, CyanAccent, Modifier.weight(1f))
-            InfoPill("เชื่อมต่อ", "${state.clients.size} เครื่อง", Color.White, Modifier.weight(1f))
-            InfoPill("ตัดอัตโนมัติ", String.format("%02d:%02d", mm, ss), EmeraldAccent, Modifier.weight(1f))
-        }
-    }
-
-    // Band Selector
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        WifiBand.entries.forEach { band ->
-            val selected = state.band == band
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(if (selected) CyanAccent.copy(alpha = 0.2f) else CardDark)
-                    .border(
-                        1.5.dp,
-                        if (selected) CyanAccent else Color(0xFF1E293B),
-                        RoundedCornerShape(16.dp)
-                    )
-                    .clickable {
-                        HotspotStore.update { it.copy(band = band) }
-                        HotspotStore.savePrefs(context)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(104.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (state.isHotspotOn) Brush.linearGradient(listOf(CyanAccent, EmeraldAccent))
+                            else Brush.linearGradient(listOf(Color(0xFF1E293B), Color(0xFF334155)))
+                        )
+                        .border(
+                            2.dp,
+                            if (state.isHotspotOn) Color(0xFF67E8F9) else Color(0xFF475569),
+                            CircleShape
+                        )
+                        .clickable { HotspotService.toggleHotspot(context) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            Icons.Default.PowerSettingsNew,
+                            contentDescription = "Power",
+                            tint = if (state.isHotspotOn) BgDark else Color.White,
+                            modifier = Modifier.size(34.dp)
+                        )
+                        Text(
+                            if (state.isHotspotOn) "ปิดใช้งาน" else "เปิดใช้งาน",
+                            color = if (state.isHotspotOn) BgDark else Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
                     }
-                    .padding(vertical = 14.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(band.label, color = if (selected) CyanAccent else Color.White, fontWeight = FontWeight.Bold)
-            }
-        }
-    }
+                }
 
-    // Share Mode Selector
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        ModeButton(
-            title = "ใช้งานต่อเนื่อง",
-            selected = state.shareMode == ShareMode.PERSISTENT,
-            accent = EmeraldAccent,
-            modifier = Modifier.weight(1f)
-        ) {
-            HotspotStore.update { it.copy(shareMode = ShareMode.PERSISTENT) }
-            HotspotStore.savePrefs(context)
-        }
-        ModeButton(
-            title = "ครั้งเดียว (สุ่มรหัส)",
-            selected = state.shareMode == ShareMode.ONE_TIME,
-            accent = AmberAccent,
-            modifier = Modifier.weight(1f)
-        ) {
-            HotspotStore.update {
-                it.copy(shareMode = ShareMode.ONE_TIME, oneTimePassword = generateOneTimePassword())
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        if (state.isHotspotOn) "กำลังปล่อยสัญญาณ" else "Hotspot ปิดอยู่",
+                        color = if (state.isHotspotOn) EmeraldAccent else Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp
+                    )
+                    Text(
+                        state.lastStatusMessage,
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
-            HotspotStore.savePrefs(context)
-        }
-    }
 
-    // QR Code Card
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(CardDark)
-            .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(22.dp))
-            .padding(20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text("สแกน QR Code เพื่อเชื่อมต่อ Wi-Fi", color = Color.White, fontWeight = FontWeight.Bold)
-        Text(
-            "หมายเหตุ: ตั้งชื่อ Wi-Fi และรหัสผ่านในแท็บตั้งค่าให้ตรงกับ Hotspot ของรถเพื่อให้มือถือสแกนเชื่อมได้",
-            color = Color(0xFF94A3B8),
-            fontSize = 11.sp
-        )
-        Spacer(Modifier.height(12.dp))
-        qrBitmap?.let { bmp ->
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.White)
-                    .padding(10.dp)
-            ) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = "Wi-Fi QR Code",
-                    modifier = Modifier.size(196.dp)
-                )
+            // KPIs Row
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                InfoPill("คลื่นความถี่", state.band.label, CyanAccent, Modifier.weight(1f))
+                InfoPill("เชื่อมต่อ", "${state.clients.size} เครื่อง", Color.White, Modifier.weight(1f))
+                InfoPill("ตัดอัตโนมัติ", String.format("%02d:%02d", mm, ss), EmeraldAccent, Modifier.weight(1f))
+            }
+
+            // Band Selector
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                WifiBand.entries.forEach { band ->
+                    val selected = state.band == band
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(if (selected) CyanAccent.copy(alpha = 0.2f) else BgDark)
+                            .border(
+                                1.5.dp,
+                                if (selected) CyanAccent else Color(0xFF1E293B),
+                                RoundedCornerShape(13.dp)
+                            )
+                            .clickable {
+                                HotspotStore.update { it.copy(band = band) }
+                                HotspotStore.savePrefs(context)
+                            }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            band.label,
+                            color = if (selected) CyanAccent else Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
+
+            // Share Mode Selector
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ModeButton(
+                    title = "ใช้งานต่อเนื่อง",
+                    selected = state.shareMode == ShareMode.PERSISTENT,
+                    accent = EmeraldAccent,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    HotspotStore.update { it.copy(shareMode = ShareMode.PERSISTENT) }
+                    HotspotStore.savePrefs(context)
+                }
+                ModeButton(
+                    title = "ครั้งเดียว (สุ่มรหัส)",
+                    selected = state.shareMode == ShareMode.ONE_TIME,
+                    accent = AmberAccent,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    HotspotStore.update {
+                        it.copy(shareMode = ShareMode.ONE_TIME, oneTimePassword = generateOneTimePassword())
+                    }
+                    HotspotStore.savePrefs(context)
+                }
             }
         }
-        Spacer(Modifier.height(12.dp))
-        Text("SSID: ${state.ssid}", color = Color.White, fontWeight = FontWeight.SemiBold)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+        // RIGHT COLUMN: Big Crisp QR Code + Real SSID & Password
+        Column(
+            modifier = Modifier
+                .weight(0.95f)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(20.dp))
+                .background(CardDark)
+                .border(1.dp, Color(0xFF1E2D45), RoundedCornerShape(20.dp))
+                .padding(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
             Text(
-                "รหัสผ่าน: ${if (showPass) state.activePassword else "••••••••"}",
-                color = CyanAccent,
-                fontFamily = FontFamily.Monospace
+                "สแกน QR Code เพื่อเชื่อมต่อ Wi-Fi",
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp
             )
-            TextButton(onClick = { showPass = !showPass }) {
-                Text(if (showPass) "ซ่อน" else "แสดง")
+
+            qrBitmap?.let { bmp ->
+                Box(
+                    modifier = Modifier
+                        .size(196.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.White)
+                        .padding(8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "Wi-Fi QR Code",
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
-            if (state.shareMode == ShareMode.ONE_TIME) {
-                TextButton(onClick = {
-                    HotspotStore.update { it.copy(oneTimePassword = generateOneTimePassword()) }
-                }) {
-                    Text("สุ่มใหม่", color = AmberAccent)
+
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    "SSID: ${state.ssid}",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        "รหัส: ${if (showPass) state.activePassword else "••••••••"}",
+                        color = CyanAccent,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    TextButton(
+                        onClick = { showPass = !showPass },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) {
+                        Text(if (showPass) "ซ่อน" else "แสดง", fontSize = 11.sp)
+                    }
+                    if (state.shareMode == ShareMode.ONE_TIME) {
+                        TextButton(
+                            onClick = {
+                                HotspotStore.update { it.copy(oneTimePassword = generateOneTimePassword()) }
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                        ) {
+                            Text("สุ่มใหม่", color = AmberAccent, fontSize = 11.sp)
+                        }
+                    }
                 }
             }
         }
@@ -349,7 +439,7 @@ private fun DashboardTab(state: com.byd.smarthotspot.model.HotspotUiState, conte
 }
 
 @Composable
-private fun ClientsTab(state: com.byd.smarthotspot.model.HotspotUiState) {
+private fun ClientsTab(state: HotspotUiState) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -387,7 +477,8 @@ private fun ClientsTab(state: com.byd.smarthotspot.model.HotspotUiState) {
 }
 
 @Composable
-private fun AdbSetupTab(state: com.byd.smarthotspot.model.HotspotUiState, context: android.content.Context) {
+private fun AdbSetupTab(state: HotspotUiState) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var portInput by remember(state.adbPort) { mutableStateOf(state.adbPort.toString()) }
     var isBusy by remember { mutableStateOf(false) }
@@ -397,90 +488,86 @@ private fun AdbSetupTab(state: com.byd.smarthotspot.model.HotspotUiState, contex
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
             .background(CardDark)
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("ตั้งค่า Local ADB (สำหรับ DiLink 3.0)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Text("ตั้งค่า Local ADB (สำหรับ DiLink 3.0)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
         Text(
-            "1. เปิด Developer Options และเปิด ADB over TCP/IP (ปกติพอร์ต 5555)\n" +
-                "2. กดปุ่ม 'เชื่อมต่อ Local ADB' ด้านล่างเพื่อให้หน้าต่าง Allow ADB debugging เด้งขึ้นบนจอ\n" +
-                "3. ติ๊ก Always allow แล้วกด OK (หากไม่มี ADB ยังใช้โหมดปกติได้)",
+            "แอปจะขอสิทธิ์ ADB อัตโนมัติทันทีที่เปิดใช้งาน หากต้องการเชื่อมต่อใหม่หรือดูข้อมูลระบบให้กดปุ่มด้านล่าง",
             color = Color(0xFFCBD5E1),
-            fontSize = 13.sp,
-            lineHeight = 20.sp
+            fontSize = 12.sp
         )
 
-        OutlinedTextField(
-            value = portInput,
-            onValueChange = { portInput = it.filter { ch -> ch.isDigit() } },
-            label = { Text("พอร์ต ADB ในเครื่อง (127.0.0.1)") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true
-        )
-
-        Button(
-            enabled = !isBusy,
-            onClick = {
-                val port = portInput.toIntOrNull()?.coerceIn(1, 65535) ?: 5555
-                HotspotStore.update { it.copy(adbPort = port, adbLog = "กำลังเชื่อมต่อไปที่ 127.0.0.1:$port ...\n(รอกด Allow บนหน้าจอรถ)") }
-                HotspotStore.savePrefs(context)
-                isBusy = true
-                scope.launch {
-                    val (ok, msg) = withContext(Dispatchers.IO) {
-                        AdbHotspotBridge.connectLocalAdb(context, port) { step ->
-                            HotspotStore.update { it.copy(adbLog = step) }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = portInput,
+                onValueChange = { portInput = it.filter { ch -> ch.isDigit() } },
+                label = { Text("พอร์ต ADB (127.0.0.1)") },
+                modifier = Modifier.weight(0.4f),
+                singleLine = true
+            )
+            Button(
+                enabled = !isBusy && !state.isAdbConnecting,
+                onClick = {
+                    val port = portInput.toIntOrNull()?.coerceIn(1, 65535) ?: 5555
+                    HotspotStore.update { it.copy(adbPort = port, isAdbConnecting = true, adbLog = "กำลังเชื่อมต่อไปที่ 127.0.0.1:$port ...") }
+                    HotspotStore.savePrefs(context)
+                    isBusy = true
+                    scope.launch {
+                        val (ok, msg) = withContext(Dispatchers.IO) {
+                            AdbHotspotBridge.connectLocalAdb(context, port) { step ->
+                                HotspotStore.update { it.copy(adbLog = step) }
+                            }
                         }
+                        HotspotStore.update {
+                            it.copy(
+                                isAdbConnected = ok,
+                                isAdbConnecting = false,
+                                adbLog = msg,
+                                lastStatusMessage = if (ok) "เชื่อมต่อ ADB สำเร็จ" else "เชื่อมต่อ ADB ไม่สำเร็จ"
+                            )
+                        }
+                        isBusy = false
                     }
-                    HotspotStore.update {
-                        it.copy(
-                            isAdbConnected = ok,
-                            adbLog = msg,
-                            lastStatusMessage = if (ok) "เชื่อมต่อ ADB สำเร็จ" else "เชื่อมต่อ ADB ไม่สำเร็จ"
-                        )
-                    }
-                    isBusy = false
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(if (isBusy) "กำลังเชื่อมต่อ..." else "เชื่อมต่อ Local ADB (เด้งป๊อบอัพ Allow)")
+                },
+                modifier = Modifier.weight(0.6f).height(52.dp)
+            ) {
+                Text(if (isBusy || state.isAdbConnecting) "กำลังเชื่อมต่อ..." else "เชื่อมต่อ Local ADB ใหม่")
+            }
         }
 
-        OutlinedButton(
-            enabled = !isBusy,
-            onClick = {
-                isBusy = true
-                HotspotStore.update { it.copy(adbLog = "กำลังอ่านข้อมูล DiLink 3.0 และ SoftAP ...") }
-                scope.launch {
-                    val diag = withContext(Dispatchers.IO) {
-                        AdbHotspotBridge.runDiagnostics(context)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                enabled = !isBusy,
+                onClick = {
+                    isBusy = true
+                    HotspotStore.update { it.copy(adbLog = "กำลังอ่านข้อมูล DiLink 3.0 ...") }
+                    scope.launch {
+                        val diag = withContext(Dispatchers.IO) {
+                            AdbHotspotBridge.runDiagnostics(context)
+                        }
+                        HotspotStore.update {
+                            it.copy(isAdbConnected = AdbHotspotBridge.isConnected(), adbLog = diag)
+                        }
+                        isBusy = false
                     }
-                    HotspotStore.update {
-                        it.copy(
-                            isAdbConnected = AdbHotspotBridge.isConnected(),
-                            adbLog = diag
-                        )
-                    }
-                    isBusy = false
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("ตรวจสอบข้อมูล DiLink 3.0 / SoftAP")
-        }
-
-        OutlinedButton(
-            onClick = { AdbHotspotBridge.openDeveloperSettings(context) },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("เปิดหน้า Developer Options")
-        }
-
-        OutlinedButton(
-            onClick = { AdbHotspotBridge.openSystemHotspotSettings(context) },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("เปิดหน้าตั้งค่า Hotspot ของระบบรถ (โหมดปกติ)")
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("ตรวจข้อมูล SoftAP", fontSize = 12.sp)
+            }
+            OutlinedButton(
+                onClick = { AdbHotspotBridge.openSystemHotspotSettings(context) },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("ตั้งค่า Hotspot รถ", fontSize = 12.sp)
+            }
+            OutlinedButton(
+                onClick = { AdbHotspotBridge.openDeveloperSettings(context) },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Developer Options", fontSize = 12.sp)
+            }
         }
 
         Column(
@@ -505,37 +592,94 @@ private fun AdbSetupTab(state: com.byd.smarthotspot.model.HotspotUiState, contex
 }
 
 @Composable
-private fun SettingsTab(state: com.byd.smarthotspot.model.HotspotUiState, context: android.content.Context) {
+private fun SettingsTab(state: HotspotUiState) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var ssidInput by remember(state.ssid) { mutableStateOf(state.ssid) }
     var passInput by remember(state.persistentPassword) { mutableStateOf(state.persistentPassword) }
     var autoOffInput by remember(state.autoOffMinutes) { mutableFloatStateOf(state.autoOffMinutes.toFloat()) }
+    var configNotice by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
             .background(CardDark)
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("ตั้งค่าเครือข่ายและวิดเจ็ต", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Text("ตั้งชื่อ Wi-Fi รหัสผ่าน และวิดเจ็ต", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
 
-        OutlinedTextField(
-            value = ssidInput,
-            onValueChange = { ssidInput = it },
-            label = { Text("ชื่อ Wi-Fi (SSID)") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true
-        )
-        OutlinedTextField(
-            value = passInput,
-            onValueChange = { passInput = it },
-            label = { Text("รหัสผ่านหลัก (โหมดต่อเนื่อง)") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true
-        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(
+                value = ssidInput,
+                onValueChange = { ssidInput = it },
+                label = { Text("ชื่อ Wi-Fi Hotspot (SSID)") },
+                modifier = Modifier.weight(1f),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = passInput,
+                onValueChange = { passInput = it },
+                label = { Text("รหัสผ่าน (อย่างน้อย 8 ตัว)") },
+                modifier = Modifier.weight(1f),
+                singleLine = true
+            )
+        }
 
-        Text("เวลาปิดอัตโนมัติเมื่อไม่มีการเชื่อมต่อ: ${autoOffInput.toInt()} นาที", color = Color.White, fontSize = 13.sp)
+        if (configNotice.isNotEmpty()) {
+            Text(configNotice, color = CyanAccent, fontSize = 11.sp, lineHeight = 16.sp)
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                enabled = !saving,
+                onClick = {
+                    val cleanSsid = ssidInput.trim()
+                    val cleanPass = passInput.trim()
+                    if (cleanSsid.isEmpty()) {
+                        configNotice = "กรุณาระบุชื่อ Wi-Fi"
+                        return@Button
+                    }
+                    if (cleanPass.length < 8) {
+                        configNotice = "รหัสผ่านต้องมีอย่างน้อย 8 ตัวอักษรตามมาตรฐาน WPA2"
+                        return@Button
+                    }
+                    HotspotStore.update {
+                        it.copy(
+                            ssid = cleanSsid,
+                            persistentPassword = cleanPass,
+                            autoOffMinutes = autoOffInput.toInt(),
+                            remainingSeconds = autoOffInput.toInt() * 60
+                        )
+                    }
+                    HotspotStore.savePrefs(context)
+                    saving = true
+                    configNotice = "กำลังส่งค่าไปยังระบบรถ..."
+                    scope.launch {
+                        val (_, msg) = withContext(Dispatchers.IO) {
+                            AdbHotspotBridge.applyHotspotConfig(context, cleanSsid, cleanPass, state.band)
+                        }
+                        configNotice = msg
+                        HotspotStore.update { it.copy(lastStatusMessage = "บันทึกการตั้งค่าแล้ว") }
+                        saving = false
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(if (saving) "กำลังบันทึก..." else "บันทึกและใช้ชื่อ/รหัสนี้")
+            }
+
+            OutlinedButton(
+                onClick = { AdbHotspotBridge.openSystemHotspotSettings(context) },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("เปิดหน้าตั้งค่า Hotspot รถ")
+            }
+        }
+
+        Text("เวลาปิดอัตโนมัติเมื่อไม่มีการเชื่อมต่อ: ${autoOffInput.toInt()} นาที", color = Color.White, fontSize = 12.sp)
         Slider(
             value = autoOffInput,
             onValueChange = { autoOffInput = it },
@@ -548,8 +692,8 @@ private fun SettingsTab(state: com.byd.smarthotspot.model.HotspotUiState, contex
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("ป๊อบอัพวิดเจ็ตลอย (Overlay)", color = Color.White, fontWeight = FontWeight.SemiBold)
-                Text("ลากย้ายตำแหน่งได้บนหน้าจอหลักรถ", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                Text("ป๊อบอัพหน้าต่างลอย (ลากย้ายได้)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                Text("จำตำแหน่งล่าสุดอัตโนมัติแม้ปิดแอปแล้ว", color = Color(0xFF94A3B8), fontSize = 11.sp)
             }
             Switch(
                 checked = state.floatingWidgetEnabled,
@@ -579,7 +723,7 @@ private fun SettingsTab(state: com.byd.smarthotspot.model.HotspotUiState, contex
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("ทำงานในพื้นหลัง (Foreground)", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text("ทำงานในพื้นหลัง (Foreground)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 Text("คงการทำงานไว้แม้ปิดหรือเคลียร์แอปไปแล้ว", color = Color(0xFF94A3B8), fontSize = 11.sp)
             }
             Switch(
@@ -606,24 +750,6 @@ private fun SettingsTab(state: com.byd.smarthotspot.model.HotspotUiState, contex
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("ยกเว้นการประหยัดแบตเตอรี่ (กันระบบปิดแอป)")
-        }
-
-        Button(
-            onClick = {
-                HotspotStore.update {
-                    it.copy(
-                        ssid = ssidInput.trim().ifEmpty { "BYD-ATTO3-WiFi" },
-                        persistentPassword = passInput.trim().ifEmpty { "BYD@2026Go" },
-                        autoOffMinutes = autoOffInput.toInt(),
-                        remainingSeconds = autoOffInput.toInt() * 60,
-                        lastStatusMessage = "บันทึกการตั้งค่าแล้ว"
-                    )
-                }
-                HotspotStore.savePrefs(context)
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("บันทึกการตั้งค่า")
         }
     }
 }
@@ -652,13 +778,13 @@ private fun ModeButton(
 ) {
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (selected) accent.copy(alpha = 0.2f) else CardDark)
-            .border(1.5.dp, if (selected) accent else Color(0xFF1E293B), RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(13.dp))
+            .background(if (selected) accent.copy(alpha = 0.2f) else BgDark)
+            .border(1.5.dp, if (selected) accent else Color(0xFF1E293B), RoundedCornerShape(13.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 14.dp),
+            .padding(vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(title, color = if (selected) accent else Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        Text(title, color = if (selected) accent else Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
     }
 }

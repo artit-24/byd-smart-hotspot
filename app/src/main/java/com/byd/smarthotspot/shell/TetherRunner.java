@@ -1,16 +1,14 @@
 package com.byd.smarthotspot.shell;
 
+import android.net.wifi.WifiConfiguration;
 import android.os.IBinder;
 import android.os.ResultReceiver;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 /**
  * Executed via Local ADB shell (uid=2000) using app_process:
- *   CLASSPATH=<apk> app_process /system/bin com.byd.smarthotspot.shell.TetherRunner start|stop
- *
- * On Android 10 (BYD DiLink 3.0), uid=2000 (shell) lacks root for `cmd wifi`,
- * but can invoke IConnectivityManager.startTethering(TETHERING_WIFI = 0) and
- * stopTethering(0) directly without root to share SIM mobile data over Wi-Fi Hotspot.
+ *   CLASSPATH=<apk> app_process /system/bin com.byd.smarthotspot.shell.TetherRunner start|stop|getconfig|config <ssid> <pass> <2|5>
  */
 public class TetherRunner {
 
@@ -18,29 +16,57 @@ public class TetherRunner {
 
     public static void main(String[] args) {
         if (args.length == 0) {
-            System.out.println("ERR: missing action (start|stop)");
+            System.out.println("ERR: missing action");
             return;
         }
         String action = args[0].trim().toLowerCase();
         try {
-            Class<?> smClass = Class.forName("android.os.ServiceManager");
-            Method getService = smClass.getMethod("getService", String.class);
-            IBinder binder = (IBinder) getService.invoke(null, "connectivity");
-            if (binder == null) {
-                System.out.println("ERR: connectivity binder is null");
-                return;
-            }
-
-            Class<?> stubClass = Class.forName("android.net.IConnectivityManager$Stub");
-            Method asInterface = stubClass.getMethod("asInterface", IBinder.class);
-            Object cm = asInterface.invoke(null, binder);
-
             if ("start".equals(action)) {
+                Object cm = getSystemInterface("connectivity", "android.net.IConnectivityManager$Stub");
                 boolean invoked = invokeStartTethering(cm);
-                System.out.println(invoked ? "OK: startTethering requested" : "ERR: startTethering method not found");
+                System.out.println(invoked ? "OK: startTethering requested" : "ERR: startTethering not found");
             } else if ("stop".equals(action)) {
+                Object cm = getSystemInterface("connectivity", "android.net.IConnectivityManager$Stub");
                 boolean invoked = invokeStopTethering(cm);
-                System.out.println(invoked ? "OK: stopTethering requested" : "ERR: stopTethering method not found");
+                System.out.println(invoked ? "OK: stopTethering requested" : "ERR: stopTethering not found");
+            } else if ("getconfig".equals(action)) {
+                Object wm = getSystemInterface("wifi", "android.net.wifi.IWifiManager$Stub");
+                Method m = wm.getClass().getMethod("getWifiApConfiguration");
+                WifiConfiguration cfg = (WifiConfiguration) m.invoke(wm);
+                if (cfg != null) {
+                    String ssid = cfg.SSID != null ? cfg.SSID : "";
+                    String pass = cfg.preSharedKey != null ? cfg.preSharedKey : "";
+                    System.out.println("OK_CFG:" + ssid + "\t" + pass);
+                } else {
+                    System.out.println("ERR: null WifiConfiguration");
+                }
+            } else if ("config".equals(action)) {
+                if (args.length < 3) {
+                    System.out.println("ERR: missing ssid or password");
+                    return;
+                }
+                String newSsid = args[1];
+                String newPass = args[2];
+                int bandVal = (args.length >= 4 && "5".equals(args[3])) ? 1 : 0; // 0=2.4GHz, 1=5GHz
+                Object wm = getSystemInterface("wifi", "android.net.wifi.IWifiManager$Stub");
+                WifiConfiguration cfg = null;
+                try {
+                    Method getM = wm.getClass().getMethod("getWifiApConfiguration");
+                    cfg = (WifiConfiguration) getM.invoke(wm);
+                } catch (Throwable ignored) {}
+                if (cfg == null) cfg = new WifiConfiguration();
+                cfg.SSID = newSsid;
+                cfg.preSharedKey = newPass;
+                cfg.allowedKeyManagement.clear();
+                cfg.allowedKeyManagement.set(4); // WPA2_PSK (4 on Android 10)
+                try {
+                    Field apBandField = WifiConfiguration.class.getDeclaredField("apBand");
+                    apBandField.setAccessible(true);
+                    apBandField.setInt(cfg, bandVal);
+                } catch (Throwable ignored) {}
+                Method setM = wm.getClass().getMethod("setWifiApConfiguration", WifiConfiguration.class);
+                Boolean res = (Boolean) setM.invoke(wm, cfg);
+                System.out.println((res != null && res) ? "OK: config updated" : "ERR: setWifiApConfiguration returned false");
             } else {
                 System.out.println("ERR: unknown action " + action);
             }
@@ -50,17 +76,25 @@ public class TetherRunner {
         }
     }
 
+    private static Object getSystemInterface(String serviceName, String stubClassName) throws Exception {
+        Class<?> smClass = Class.forName("android.os.ServiceManager");
+        Method getService = smClass.getMethod("getService", String.class);
+        IBinder binder = (IBinder) getService.invoke(null, serviceName);
+        if (binder == null) throw new IllegalStateException(serviceName + " binder is null");
+        Class<?> stubClass = Class.forName(stubClassName);
+        Method asInterface = stubClass.getMethod("asInterface", IBinder.class);
+        return asInterface.invoke(null, binder);
+    }
+
     private static boolean invokeStartTethering(Object cm) throws Exception {
         ResultReceiver dummyReceiver = new ResultReceiver(null);
         for (Method m : cm.getClass().getMethods()) {
             if (!"startTethering".equals(m.getName())) continue;
             Class<?>[] p = m.getParameterTypes();
             if (p.length == 4) {
-                // Android 8-10: startTethering(int type, ResultReceiver receiver, boolean showProvisioningUi, String callerPkg)
                 m.invoke(cm, TETHERING_WIFI, dummyReceiver, false, "com.android.shell");
                 return true;
             } else if (p.length == 3) {
-                // Fallback 3-arg signature
                 m.invoke(cm, TETHERING_WIFI, dummyReceiver, false);
                 return true;
             }
@@ -73,11 +107,9 @@ public class TetherRunner {
             if (!"stopTethering".equals(m.getName())) continue;
             Class<?>[] p = m.getParameterTypes();
             if (p.length == 2) {
-                // stopTethering(int type, String callerPkg)
                 m.invoke(cm, TETHERING_WIFI, "com.android.shell");
                 return true;
             } else if (p.length == 1) {
-                // stopTethering(int type)
                 m.invoke(cm, TETHERING_WIFI);
                 return true;
             }

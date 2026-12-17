@@ -27,16 +27,19 @@ data class HotspotUiState(
     val isHotspotOn: Boolean = false,
     val band: WifiBand = WifiBand.BAND_5,
     val shareMode: ShareMode = ShareMode.PERSISTENT,
-    val ssid: String = "BYD-ATTO3-WiFi",
-    val persistentPassword: String = "BYD@2026Go",
+    val ssid: String = "BYD",
+    val persistentPassword: String = "12345678",
     val oneTimePassword: String = generateOneTimePassword(),
     val autoOffMinutes: Int = 10,
     val remainingSeconds: Int = 600,
     val isAdbConnected: Boolean = false,
+    val isAdbConnecting: Boolean = false,
     val adbPort: Int = 5555,
-    val adbLog: String = "กดปุ่ม 'เชื่อมต่อ Local ADB' เพื่อเด้งหน้าต่างอนุญาตบนจอ DiLink 3.0",
+    val adbLog: String = "กำลังเชื่อมต่อ Local ADB อัตโนมัติ...",
     val floatingWidgetEnabled: Boolean = true,
     val backgroundServiceEnabled: Boolean = true,
+    val widgetX: Int = 36,
+    val widgetY: Int = 140,
     val clients: List<ConnectedClient> = emptyList(),
     val lastStatusMessage: String = "พร้อมใช้งาน"
 ) {
@@ -50,7 +53,7 @@ data class HotspotUiState(
 fun generateOneTimePassword(): String {
     val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     val suffix = (1..6).map { chars[Random.nextInt(chars.length)] }.joinToString("")
-    return "TMP-$suffix"
+    return "BYD$suffix"
 }
 
 object HotspotStore {
@@ -60,8 +63,10 @@ object HotspotStore {
 
     fun load(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val ssid = prefs.getString("ssid", "BYD-ATTO3-WiFi") ?: "BYD-ATTO3-WiFi"
-        val pass = prefs.getString("password", "BYD@2026Go") ?: "BYD@2026Go"
+        val savedSsid = prefs.getString("ssid", null)
+        // Default to "BYD" matching the real DiLink 3.0 Hotspot SSID
+        val ssid = if (savedSsid.isNullOrBlank() || savedSsid == "BYD-ATTO3-WiFi") "BYD" else savedSsid
+        val pass = prefs.getString("password", "12345678") ?: "12345678"
         val mins = prefs.getInt("auto_off_min", 10).coerceIn(1, 30)
         val port = prefs.getInt("adb_port", 5555).coerceIn(1, 65535)
         val bandName = prefs.getString("band", WifiBand.BAND_5.name)
@@ -70,6 +75,8 @@ object HotspotStore {
         val mode = runCatching { ShareMode.valueOf(modeName ?: "") }.getOrDefault(ShareMode.PERSISTENT)
         val widget = prefs.getBoolean("floating_widget", true)
         val bg = prefs.getBoolean("bg_service", true)
+        val wx = prefs.getInt("widget_x", 36)
+        val wy = prefs.getInt("widget_y", 140)
 
         _state.update {
             it.copy(
@@ -81,7 +88,9 @@ object HotspotStore {
                 band = band,
                 shareMode = mode,
                 floatingWidgetEnabled = widget,
-                backgroundServiceEnabled = bg
+                backgroundServiceEnabled = bg,
+                widgetX = wx,
+                widgetY = wy
             )
         }
     }
@@ -97,6 +106,16 @@ object HotspotStore {
             .putString("mode", s.shareMode.name)
             .putBoolean("floating_widget", s.floatingWidgetEnabled)
             .putBoolean("bg_service", s.backgroundServiceEnabled)
+            .putInt("widget_x", s.widgetX)
+            .putInt("widget_y", s.widgetY)
+            .apply()
+    }
+
+    fun saveWidgetPosition(context: Context, x: Int, y: Int) {
+        _state.update { it.copy(widgetX = x, widgetY = y) }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putInt("widget_x", x)
+            .putInt("widget_y", y)
             .apply()
     }
 
