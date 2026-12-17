@@ -113,14 +113,9 @@ object AdbHotspotBridge {
                         "pm grant $pkg android.permission.ACCESS_BACKGROUND_LOCATION; " +
                         "settings put secure location_mode 3; " +
                         "settings put global tether_dun_required 0; " +
-                        "settings put global tether_offload_disabled 1; " +
-                        "for ns in system global secure; do " +
-                        "for kv in $(settings list $ns 2>/dev/null | grep -i '$pkg'); do " +
-                        "k=${kv%%=*}; v=${kv#*=}; " +
-                        "nv=$(echo "$v" | sed -E 's/(^|[,;:])'$pkg'([,;:]|$)/\1/g; s/[,;:]{2,}/,/g; s/^[,;:]+|[,;:]+$//g'); " +
-                        "if [ "$nv" != "$v" ]; then settings put $ns "$k" "$nv" 2>/dev/null; fi; " +
-                        "done; done"
+                        "settings put global tether_offload_disabled 1"
                 )
+                clearAutostartBlacklistSettings(context, pkg)
 
                 val (btOn, wifiOn) = queryLocalRadioStates(context)
                 HotspotStore.update {
@@ -147,6 +142,35 @@ object AdbHotspotBridge {
             false to "ADB error: ${e.javaClass.simpleName}"
         } finally {
             executor.shutdownNow()
+        }
+    }
+
+
+    private fun clearAutostartBlacklistSettings(context: Context, pkg: String) {
+        val namespaces = listOf("system", "global", "secure")
+        for (ns in namespaces) {
+            val (ok, out) = runAdbShell(context, "settings list $ns")
+            if (!ok || out.isBlank()) continue
+            out.lineSequence().forEach { line ->
+                val eq = line.indexOf('=')
+                if (eq <= 0) return@forEach
+                val key = line.substring(0, eq).trim()
+                val value = line.substring(eq + 1).trim()
+                if (!value.contains(pkg, ignoreCase = true)) return@forEach
+                if (key.contains("whitelist", ignoreCase = true) || key.contains("allow", ignoreCase = true)) return@forEach
+                val sep = when {
+                    value.contains(";") -> ";"
+                    value.contains(":") -> ":"
+                    else -> ","
+                }
+                val cleaned = value.split(sep)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && !it.equals(pkg, ignoreCase = true) }
+                    .joinToString(sep)
+                if (cleaned != value) {
+                    runAdbShell(context, "settings put $ns '$key' '$cleaned'")
+                }
+            }
         }
     }
 
