@@ -321,7 +321,7 @@ object AdbHotspotBridge {
 
         val directNote = HotspotStore.state.value.lastDirectError.ifBlank { "none" }
         return buildString {
-            appendLine("=== BYD Smart Hotspot v3.1.6 Diagnostics ===")
+            appendLine("=== BYD Smart Hotspot v3.1.7 Diagnostics ===")
             appendLine("DirectStatus: $directNote")
             appendLine(summaryOut)
             appendLine()

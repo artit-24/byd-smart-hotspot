@@ -862,7 +862,7 @@ private fun SettingsTab(state: HotspotUiState) {
 
             Spacer(Modifier.weight(1f))
             Text(
-                "BYD Smart Hotspot v3.1.6 • Created by P.ARTIT",
+                "BYD Smart Hotspot v3.1.7 • Created by P.ARTIT",
                 color = GoldLuxury.copy(alpha = 0.75f),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold
