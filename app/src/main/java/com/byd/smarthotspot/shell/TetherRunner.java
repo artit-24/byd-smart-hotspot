@@ -31,8 +31,7 @@ public class TetherRunner {
                 System.out.println(invoked ? "OK: stopTethering requested" : "ERR: stopTethering not found");
             } else if ("getconfig".equals(action)) {
                 Object wm = getSystemInterface("wifi", "android.net.wifi.IWifiManager$Stub");
-                Method m = wm.getClass().getMethod("getWifiApConfiguration");
-                WifiConfiguration cfg = (WifiConfiguration) m.invoke(wm);
+                WifiConfiguration cfg = invokeGetWifiApConfig(wm);
                 if (cfg != null) {
                     String ssid = cfg.SSID != null ? cfg.SSID : "";
                     String pass = cfg.preSharedKey != null ? cfg.preSharedKey : "";
@@ -51,8 +50,7 @@ public class TetherRunner {
                 Object wm = getSystemInterface("wifi", "android.net.wifi.IWifiManager$Stub");
                 WifiConfiguration cfg = null;
                 try {
-                    Method getM = wm.getClass().getMethod("getWifiApConfiguration");
-                    cfg = (WifiConfiguration) getM.invoke(wm);
+                    cfg = invokeGetWifiApConfig(wm);
                 } catch (Throwable ignored) {}
                 if (cfg == null) cfg = new WifiConfiguration();
                 cfg.SSID = newSsid;
@@ -64,9 +62,8 @@ public class TetherRunner {
                     apBandField.setAccessible(true);
                     apBandField.setInt(cfg, bandVal);
                 } catch (Throwable ignored) {}
-                Method setM = wm.getClass().getMethod("setWifiApConfiguration", WifiConfiguration.class);
-                Boolean res = (Boolean) setM.invoke(wm, cfg);
-                System.out.println((res != null && res) ? "OK: config updated" : "ERR: setWifiApConfiguration returned false");
+                boolean ok = invokeSetWifiApConfig(wm, cfg);
+                System.out.println(ok ? "OK: config updated" : "ERR: setWifiApConfiguration returned false or method missing");
             } else {
                 System.out.println("ERR: unknown action " + action);
             }
@@ -115,5 +112,36 @@ public class TetherRunner {
             }
         }
         return false;
+    }
+
+    private static WifiConfiguration invokeGetWifiApConfig(Object wm) throws Exception {
+        for (Method m : wm.getClass().getMethods()) {
+            if (!"getWifiApConfiguration".equals(m.getName())) continue;
+            Class<?>[] p = m.getParameterTypes();
+            if (p.length == 0) {
+                return (WifiConfiguration) m.invoke(wm);
+            } else if (p.length == 1 && p[0] == String.class) {
+                return (WifiConfiguration) m.invoke(wm, "com.android.shell");
+            }
+        }
+        throw new NoSuchMethodException("getWifiApConfiguration not found");
+    }
+
+    private static boolean invokeSetWifiApConfig(Object wm, WifiConfiguration cfg) throws Exception {
+        for (Method m : wm.getClass().getMethods()) {
+            if (!"setWifiApConfiguration".equals(m.getName())) continue;
+            Class<?>[] p = m.getParameterTypes();
+            Object res = null;
+            if (p.length == 2 && p[0] == WifiConfiguration.class && p[1] == String.class) {
+                res = m.invoke(wm, cfg, "com.android.shell");
+            } else if (p.length == 1 && p[0] == WifiConfiguration.class) {
+                res = m.invoke(wm, cfg);
+            } else {
+                continue;
+            }
+            if (res instanceof Boolean) return (Boolean) res;
+            return true;
+        }
+        throw new NoSuchMethodException("setWifiApConfiguration not found");
     }
 }

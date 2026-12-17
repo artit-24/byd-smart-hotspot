@@ -194,18 +194,24 @@ object AdbHotspotBridge {
         val (_, simData) = runAdbShell(context, "settings get global mobile_data")
         val (_, dun) = runAdbShell(context, "settings get global tether_dun_required")
         val (pingOk, pingOut) = runAdbShell(context, "ping -c 1 -W 2 8.8.8.8")
-        val (_, connInfo) = runAdbShell(context, "dumpsys connectivity | grep -i -E 'TetheredState|Upstream wanted|Current upstream|rmnet_data0' | head -n 8")
-        val (_, arp) = runAdbShell(context, "ip neigh show | head -n 8")
+        val (_, ipFwd) = runAdbShell(context, "cat /proc/sys/net/ipv4/ip_forward")
+        val (_, wlanIp) = runAdbShell(context, "ip addr show wlan0 | grep 'inet '")
+        val (_, connInfo) = runAdbShell(context, "dumpsys connectivity | grep -i -E 'TetheredState|Upstream wanted|Current upstream|getForwardedStats' | head -n 8")
+        val (_, natInfo) = runAdbShell(context, "dumpsys netd | grep -i -E 'tether|forward|rmnet' | head -n 6")
+        val (_, arp) = runAdbShell(context, "ip neigh show | head -n 6")
 
         return buildString {
-            appendLine("✅ เชื่อมต่อ Local ADB สำเร็จ")
-            appendLine("รุ่น: $model | Android: $ver (SDK $sdk)")
-            appendLine("mobile_data=$simData | tether_dun_required=$dun")
-            appendLine("เน็ตจากซิมรถ (ping 8.8.8.8): " + if (pingOk) "ผ่าน ✅" else "ไม่ผ่าน ❌ ($pingOut)")
+            appendLine("✅ ADB OK | $model Android $ver (SDK $sdk)")
+            appendLine("data=$simData | dun=$dun | ip_forward=$ipFwd | ping=" + if (pingOk) "OK" else "FAIL")
+            appendLine("wlan0: " + wlanIp.ifEmpty { "none" })
             appendLine("--- Tethering ---")
-            appendLine(connInfo.ifEmpty { "ไม่มีข้อมูล" })
-            appendLine("--- อุปกรณ์ที่เชื่อมอยู่ (ARP) ---")
-            appendLine(arp.ifEmpty { "ยังไม่มีอุปกรณ์เชื่อมต่อ" })
+            appendLine(connInfo.ifEmpty { "none" })
+            if (natInfo.isNotEmpty() && !natInfo.contains("Permission Denial", ignoreCase = true)) {
+                appendLine("--- Netd ---")
+                appendLine(natInfo)
+            }
+            appendLine("--- ARP ---")
+            appendLine(arp.ifEmpty { "none" })
         }.trim()
     }
 

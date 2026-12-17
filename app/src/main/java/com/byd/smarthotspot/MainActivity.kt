@@ -757,8 +757,7 @@ private fun SettingsTab(state: HotspotUiState) {
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
                     lineHeight = 14.sp,
-                    maxLines = 6,
-                    overflow = TextOverflow.Ellipsis
+                    softWrap = true
                 )
             }
         }
