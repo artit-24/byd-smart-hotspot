@@ -83,11 +83,12 @@ object AdbHotspotBridge {
                 cachedDadb = dadb
                 cachedPort = port
 
-                // Auto-grant floating widget overlay, route hotspot via main SIM APN, and disable broken HW tether offload
+                // Auto-grant floating widget overlay, route hotspot via main SIM APN, disable HW offload & try disabling BYD network defense
                 runCatching {
                     dadb.shell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")
                     dadb.shell("settings put global tether_dun_required 0")
                     dadb.shell("settings put global tether_offload_disabled 1")
+                    dadb.shell("setprop persist.sys.byd.network.defense.enable false")
                 }
 
                 // Attempt to read real Hotspot SSID/Password from DiLink 3.0
@@ -155,8 +156,8 @@ object AdbHotspotBridge {
     }
 
     /**
-     * Attempts to push custom SSID, Password, and Band directly to the car's SoftAP via TetherRunner.
-     * If DiLink 3.0 rejects modification, locks One-Time random password generation so QR stays valid.
+     * Attempts to push custom SSID, Password, and Band directly to the car's SoftAP via TetherRunner
+     * (tries setWifiApConfiguration first, then BYD's custom setAutoApConfiguration(ssid, password)).
      */
     fun applyHotspotConfig(
         context: Context,
@@ -181,7 +182,7 @@ object AdbHotspotBridge {
                 )
             }
             HotspotStore.savePrefs(context)
-            true to "อัปเดตชื่อ '$safeSsid' และรหัสผ่านไปยังระบบรถสำเร็จ ✅"
+            true to "อัปเดตชื่อ '$safeSsid' และรหัสผ่านไปยังระบบรถสำเร็จ ✅\n($out)"
         } else {
             HotspotStore.update {
                 it.copy(
@@ -224,85 +225,39 @@ object AdbHotspotBridge {
         val (_, ver) = runAdbShell(context, "getprop ro.build.version.release")
         val (_, model) = runAdbShell(context, "getprop ro.product.model")
         val (_, sdk) = runAdbShell(context, "getprop ro.build.version.sdk")
-        val (_, buildType) = runAdbShell(context, "getprop ro.build.type")
-        val (_, debuggable) = runAdbShell(context, "getprop ro.debuggable")
-        val (_, adbRoot) = runAdbShell(context, "getprop service.adb.root")
-        val (_, suCheck) = runAdbShell(context, "which su; ls -l /system/xbin/su /system/bin/su 2>&1")
         val (_, simData) = runAdbShell(context, "settings get global mobile_data")
         val (_, dun) = runAdbShell(context, "settings get global tether_dun_required")
         val (_, offload) = runAdbShell(context, "settings get global tether_offload_disabled")
+        val (defSetOk, defSetOut) = runAdbShell(context, "setprop persist.sys.byd.network.defense.enable false 2>&1")
+        val (_, defAfter) = runAdbShell(context, "getprop persist.sys.byd.network.defense.enable")
         val (pingOk, _) = runAdbShell(context, "ping -c 1 -W 2 8.8.8.8")
-        val (rmnetPingOk, _) = runAdbShell(context, "ping -c 1 -W 2 -I rmnet_data0 8.8.8.8")
         val (_, ipFwd) = runAdbShell(context, "cat /proc/sys/net/ipv4/ip_forward")
         val (_, wlanIp) = runAdbShell(context, "ip addr show wlan0 | grep 'inet '")
+        val (_, neighWlan) = runAdbShell(context, "ip neigh show dev wlan0")
+        val (_, bydServices) = runAdbShell(context, "service list | grep -i -E 'byd|net|wifi|tether|firewall'")
         val (_, connInfo) = runAdbShell(
             context,
-            "dumpsys connectivity | grep -i -E 'TetheredState|Upstream wanted|Current upstream|lastError|Active default|NetworkAgentInfo.*rmnet' | grep -v 'getForwardedStats' | head -n 20"
+            "dumpsys connectivity | grep -i -E 'TetheredState|Upstream wanted|Current upstream|lastError' | grep -v 'getForwardedStats' | head -n 12"
         )
-        val (_, netDev) = runAdbShell(context, "grep -E 'wlan0|rmnet_data0|r_rmnet_data0' /proc/net/dev")
-        val (_, neighWlan) = runAdbShell(context, "ip neigh show dev wlan0")
-        val (_, ipRulesFull) = runAdbShell(context, "ip rule show")
-        val (_, t10) = runAdbShell(context, "ip route show table 10")
-        val (_, t20) = runAdbShell(context, "ip route show table 20")
-        val (_, t30) = runAdbShell(context, "ip route show table 30")
-        val (_, t1010) = runAdbShell(context, "ip route show table 1010")
-        val (_, t1021) = runAdbShell(context, "ip route show table 1021")
-        val (_, tMain) = runAdbShell(context, "ip route show table main")
-        val (_, iptablesNat) = runAdbShell(context, "iptables -t nat -L -n -v 2>&1 | head -n 40")
-        val (_, iptablesFwd) = runAdbShell(context, "iptables -L FORWARD -n -v 2>&1 | head -n 40")
-        val (_, settingsDump) = runAdbShell(
-            context,
-            "settings list global | grep -i -E 'tether|wifi|ap|data|byd|net|proxy|dun'"
-        )
-        val (_, propsDump) = runAdbShell(
-            context,
-            "getprop | grep -i -E 'byd.*(tether|wifi|ap|net|sim)|tether|softap'"
-        )
-        val apkPath = getApkPath(context)
-        val methodsDump = if (!apkPath.isNullOrEmpty()) {
-            runAdbShell(
-                context,
-                "CLASSPATH='$apkPath' app_process /system/bin com.byd.smarthotspot.shell.TetherRunner inspect"
-            ).second
-        } else {
-            "(ไม่พบพาธ APK)"
-        }
+        val (_, netDev) = runAdbShell(context, "grep -E 'wlan0|rmnet_data0' /proc/net/dev")
 
         return buildString {
-            appendLine("=== BYD Smart Hotspot Deep Diagnostics ===")
+            appendLine("=== BYD Smart Hotspot Diagnostics ===")
             appendLine("ADB: $idOut")
             appendLine("Device: $model | Android $ver (SDK $sdk)")
-            appendLine("Build: type=$buildType | debuggable=$debuggable | service.adb.root=$adbRoot")
-            appendLine("data=$simData | dun=$dun | offload_dis=$offload | fwd=$ipFwd")
-            appendLine("ping=" + (if (pingOk) "OK" else "FAIL") + " | rmnet_ping=" + (if (rmnetPingOk) "OK" else "FAIL"))
+            appendLine("data=$simData | dun=$dun | offload_dis=$offload | fwd=$ipFwd | ping=" + (if (pingOk) "OK" else "FAIL"))
             appendLine("wlan0: " + wlanIp.ifEmpty { "none" })
-            appendLine("\n--- SU Check ---")
-            appendLine(suCheck)
+            appendLine("\n--- BYD Network Defense Test ---")
+            appendLine("setprop defense=false -> ok=$defSetOk | out=$defSetOut")
+            appendLine("getprop defense after -> $defAfter")
+            appendLine("\n--- BYD / Net / Wifi / Tether Services ---")
+            appendLine(bydServices)
             appendLine("\n--- Tethering (no spam) ---")
             appendLine(connInfo)
             appendLine("\n--- NetDev (rx/tx) ---")
             appendLine(netDev)
             appendLine("\n--- Neigh (wlan0) ---")
             appendLine(neighWlan)
-            appendLine("\n--- IP Rule (FULL) ---")
-            appendLine(ipRulesFull)
-            appendLine("\n--- Routes ---")
-            appendLine("[table 10]\n$t10")
-            appendLine("[table 20]\n$t20")
-            appendLine("[table 30]\n$t30")
-            appendLine("[table 1010]\n$t1010")
-            appendLine("[table 1021]\n$t1021")
-            appendLine("[table main]\n$tMain")
-            appendLine("\n--- iptables NAT ---")
-            appendLine(iptablesNat)
-            appendLine("\n--- iptables FORWARD ---")
-            appendLine(iptablesFwd)
-            appendLine("\n--- settings global ---")
-            appendLine(settingsDump)
-            appendLine("\n--- getprop (byd/tether/softap) ---")
-            appendLine(propsDump)
-            appendLine("\n--- TetherRunner inspect (Methods) ---")
-            appendLine(methodsDump)
         }.trim()
     }
 
@@ -324,6 +279,7 @@ object AdbHotspotBridge {
             runAdbShell(context, "svc data enable")
             runAdbShell(context, "settings put global tether_dun_required 0")
             runAdbShell(context, "settings put global tether_offload_disabled 1")
+            runAdbShell(context, "setprop persist.sys.byd.network.defense.enable false")
             // Best-effort push custom SSID/pass/band only when the car allows writing SoftAP config
             if (HotspotStore.state.value.canWriteApConfig) {
                 applyHotspotConfig(context, ssid, password, band)
@@ -337,7 +293,7 @@ object AdbHotspotBridge {
             val (tetherOk, tetherOut) = runAdbShell(context, cmd)
             if (tetherOk && tetherOut.contains("OK:")) {
                 val label = if (enable) {
-                    "เปิดแชร์เน็ตซิมเป็น Wi-Fi สำเร็จ (offload_disabled=1)"
+                    "เปิดแชร์เน็ตซิมเป็น Wi-Fi สำเร็จ"
                 } else {
                     "ปิด Wi-Fi Hotspot สำเร็จ"
                 }
