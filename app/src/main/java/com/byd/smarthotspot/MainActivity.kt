@@ -1,6 +1,9 @@
 package com.byd.smarthotspot
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -19,6 +22,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -38,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.byd.smarthotspot.model.HotspotStore
 import com.byd.smarthotspot.model.HotspotUiState
@@ -52,6 +57,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private val BgDark = Color(0xFF0A101D)
 private val CardDark = Color(0xFF121C2E)
@@ -148,6 +157,41 @@ class MainActivity : ComponentActivity() {
                 FloatingWidgetService.start(this@MainActivity)
             }
         }
+    }
+}
+
+private fun exportAndShareLog(context: Context, logText: String): String {
+    // 1) Copy to clipboard immediately as fallback
+    runCatching {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("BYD Smart Hotspot Log", logText))
+    }
+
+    return runCatching {
+        val dir = File(context.cacheDir, "logs")
+        if (!dir.exists()) dir.mkdirs()
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+        val file = File(dir, "byd_hotspot_log_$stamp.txt")
+        file.writeText(logText, Charsets.UTF_8)
+
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "BYD Smart Hotspot Log ($stamp)")
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(shareIntent, "แชร์ไฟล์ Log (.txt)").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+        "สร้างไฟล์ ${file.name} และคัดลอกลง Clipboard แล้ว"
+    }.getOrElse { e ->
+        "คัดลอกลง Clipboard แล้ว แต่เปิดหน้าแชร์ไม่ได้: ${e.message}"
     }
 }
 
@@ -528,6 +572,7 @@ private fun SettingsTab(state: HotspotUiState) {
     var autoOffInput by remember(state.autoOffMinutes) { mutableFloatStateOf(state.autoOffMinutes.toFloat()) }
     var portInput by remember(state.adbPort) { mutableStateOf(state.adbPort.toString()) }
     var configNotice by remember { mutableStateOf("") }
+    var exportNotice by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
 
     // Compact 2-Column Landscape Settings (Hotspot left | ADB & System right)
@@ -730,28 +775,45 @@ private fun SettingsTab(state: HotspotUiState) {
                 }
             }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(
                     enabled = !busy,
                     onClick = {
                         busy = true
-                        HotspotStore.update { it.copy(adbLog = "กำลังตรวจสอบ DiLink ...") }
+                        exportNotice = ""
+                        HotspotStore.update { it.copy(adbLog = "กำลังตรวจสอบ DiLink เชิงลึก...") }
                         scope.launch {
                             val diag = withContext(Dispatchers.IO) { AdbHotspotBridge.runDiagnostics(context) }
                             HotspotStore.update { it.copy(isAdbConnected = AdbHotspotBridge.isConnected(), adbLog = diag) }
                             busy = false
                         }
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
                 ) {
                     Text("ตรวจ Log", fontSize = 11.sp)
                 }
                 OutlinedButton(
+                    enabled = state.adbLog.isNotBlank(),
+                    onClick = {
+                        exportNotice = exportAndShareLog(context, state.adbLog)
+                    },
+                    modifier = Modifier.weight(1.25f),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                ) {
+                    Text("ส่งออก Log (.txt)", fontSize = 11.sp, color = CyanAccent)
+                }
+                OutlinedButton(
                     onClick = { AdbHotspotBridge.openDeveloperSettings(context) },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(0.95f),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
                 ) {
                     Text("Developer", fontSize = 11.sp)
                 }
+            }
+
+            if (exportNotice.isNotEmpty()) {
+                Text(exportNotice, color = EmeraldAccent, fontSize = 10.sp)
             }
 
             // Compact Switches
@@ -823,14 +885,16 @@ private fun SettingsTab(state: HotspotUiState) {
                     .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(10.dp))
                     .padding(10.dp)
             ) {
-                Text(
-                    state.adbLog,
-                    color = Color(0xFFCBD5E1),
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    lineHeight = 14.sp,
-                    softWrap = true
-                )
+                SelectionContainer {
+                    Text(
+                        state.adbLog,
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        lineHeight = 14.sp,
+                        softWrap = true
+                    )
+                }
             }
         }
     }

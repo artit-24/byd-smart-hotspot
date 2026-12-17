@@ -8,7 +8,7 @@ import java.lang.reflect.Method;
 
 /**
  * Executed via Local ADB shell (uid=2000) using app_process:
- *   CLASSPATH=<apk> app_process /system/bin com.byd.smarthotspot.shell.TetherRunner start|stop|getconfig|config <ssid> <pass> <2|5>
+ *   CLASSPATH=<apk> app_process /system/bin com.byd.smarthotspot.shell.TetherRunner start|stop|getconfig|config <ssid> <pass> <2|5>|inspect
  */
 public class TetherRunner {
 
@@ -64,12 +64,40 @@ public class TetherRunner {
                 } catch (Throwable ignored) {}
                 boolean ok = invokeSetWifiApConfig(wm, cfg);
                 System.out.println(ok ? "OK: config updated" : "ERR: setWifiApConfiguration returned false or method missing");
+            } else if ("inspect".equals(action)) {
+                Object wm = getSystemInterface("wifi", "android.net.wifi.IWifiManager$Stub");
+                Object cm = getSystemInterface("connectivity", "android.net.IConnectivityManager$Stub");
+                System.out.println("[IWifiManager]");
+                printMatchingMethods(wm);
+                System.out.println("[IConnectivityManager]");
+                printMatchingMethods(cm);
             } else {
                 System.out.println("ERR: unknown action " + action);
             }
         } catch (Throwable t) {
             Throwable cause = (t.getCause() != null) ? t.getCause() : t;
             System.out.println("ERR: " + cause.getClass().getSimpleName() + ": " + cause.getMessage());
+        }
+    }
+
+    private static void printMatchingMethods(Object target) {
+        if (target == null) {
+            System.out.println("(null)");
+            return;
+        }
+        for (Method m : target.getClass().getMethods()) {
+            String n = m.getName().toLowerCase();
+            if (n.contains("ap") || n.contains("tether") || n.contains("hotspot") || n.contains("softap") || n.contains("upstream")) {
+                StringBuilder sb = new StringBuilder();
+                sb.append("  ").append(m.getReturnType().getSimpleName()).append(" ").append(m.getName()).append("(");
+                Class<?>[] params = m.getParameterTypes();
+                for (int i = 0; i < params.length; i++) {
+                    if (i > 0) sb.append(", ");
+                    sb.append(params[i].getSimpleName());
+                }
+                sb.append(")");
+                System.out.println(sb.toString());
+            }
         }
     }
 

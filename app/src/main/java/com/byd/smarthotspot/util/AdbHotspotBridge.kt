@@ -220,9 +220,14 @@ object AdbHotspotBridge {
         val (ok, connMsg) = if (cachedDadb != null) true to "" else connectLocalAdb(context)
         if (!ok) return connMsg
 
+        val (_, idOut) = runAdbShell(context, "id")
         val (_, ver) = runAdbShell(context, "getprop ro.build.version.release")
         val (_, model) = runAdbShell(context, "getprop ro.product.model")
         val (_, sdk) = runAdbShell(context, "getprop ro.build.version.sdk")
+        val (_, buildType) = runAdbShell(context, "getprop ro.build.type")
+        val (_, debuggable) = runAdbShell(context, "getprop ro.debuggable")
+        val (_, adbRoot) = runAdbShell(context, "getprop service.adb.root")
+        val (_, suCheck) = runAdbShell(context, "which su; ls -l /system/xbin/su /system/bin/su 2>&1")
         val (_, simData) = runAdbShell(context, "settings get global mobile_data")
         val (_, dun) = runAdbShell(context, "settings get global tether_dun_required")
         val (_, offload) = runAdbShell(context, "settings get global tether_offload_disabled")
@@ -230,33 +235,74 @@ object AdbHotspotBridge {
         val (rmnetPingOk, _) = runAdbShell(context, "ping -c 1 -W 2 -I rmnet_data0 8.8.8.8")
         val (_, ipFwd) = runAdbShell(context, "cat /proc/sys/net/ipv4/ip_forward")
         val (_, wlanIp) = runAdbShell(context, "ip addr show wlan0 | grep 'inet '")
-        val (_, connInfo) = runAdbShell(context, "dumpsys connectivity | grep -i -E 'TetheredState|Upstream wanted|Current upstream|getForwardedStats' | head -n 8")
-        val (_, netDev) = runAdbShell(context, "grep -E 'wlan0|rmnet_data0' /proc/net/dev")
+        val (_, connInfo) = runAdbShell(
+            context,
+            "dumpsys connectivity | grep -i -E 'TetheredState|Upstream wanted|Current upstream|lastError|Active default|NetworkAgentInfo.*rmnet' | grep -v 'getForwardedStats' | head -n 20"
+        )
+        val (_, netDev) = runAdbShell(context, "grep -E 'wlan0|rmnet_data0|r_rmnet_data0' /proc/net/dev")
         val (_, neighWlan) = runAdbShell(context, "ip neigh show dev wlan0")
-        val (_, ipRules) = runAdbShell(context, "ip rule show | head -n 10")
-        val (_, ipRoutes) = runAdbShell(context, "ip route show table main | head -n 6")
-
-        val arpSection = if (neighWlan.isNotBlank() && !neighWlan.contains("ไม่มีข้อความตอบกลับ")) {
-            neighWlan
+        val (_, ipRulesFull) = runAdbShell(context, "ip rule show")
+        val (_, t10) = runAdbShell(context, "ip route show table 10")
+        val (_, t20) = runAdbShell(context, "ip route show table 20")
+        val (_, t30) = runAdbShell(context, "ip route show table 30")
+        val (_, t1010) = runAdbShell(context, "ip route show table 1010")
+        val (_, t1021) = runAdbShell(context, "ip route show table 1021")
+        val (_, tMain) = runAdbShell(context, "ip route show table main")
+        val (_, iptablesNat) = runAdbShell(context, "iptables -t nat -L -n -v 2>&1 | head -n 40")
+        val (_, iptablesFwd) = runAdbShell(context, "iptables -L FORWARD -n -v 2>&1 | head -n 40")
+        val (_, settingsDump) = runAdbShell(
+            context,
+            "settings list global | grep -i -E 'tether|wifi|ap|data|byd|net|proxy|dun'"
+        )
+        val (_, propsDump) = runAdbShell(
+            context,
+            "getprop | grep -i -E 'byd.*(tether|wifi|ap|net|sim)|tether|softap'"
+        )
+        val apkPath = getApkPath(context)
+        val methodsDump = if (!apkPath.isNullOrEmpty()) {
+            runAdbShell(
+                context,
+                "CLASSPATH='$apkPath' app_process /system/bin com.byd.smarthotspot.shell.TetherRunner inspect"
+            ).second
         } else {
-            runAdbShell(context, "ip neigh show | head -n 6").second
+            "(ไม่พบพาธ APK)"
         }
 
         return buildString {
-            appendLine("✅ ADB OK | $model Android $ver (SDK $sdk)")
+            appendLine("=== BYD Smart Hotspot Deep Diagnostics ===")
+            appendLine("ADB: $idOut")
+            appendLine("Device: $model | Android $ver (SDK $sdk)")
+            appendLine("Build: type=$buildType | debuggable=$debuggable | service.adb.root=$adbRoot")
             appendLine("data=$simData | dun=$dun | offload_dis=$offload | fwd=$ipFwd")
             appendLine("ping=" + (if (pingOk) "OK" else "FAIL") + " | rmnet_ping=" + (if (rmnetPingOk) "OK" else "FAIL"))
             appendLine("wlan0: " + wlanIp.ifEmpty { "none" })
-            appendLine("--- Tethering ---")
-            appendLine(connInfo.ifEmpty { "none" })
-            appendLine("--- NetDev (rx/tx) ---")
-            appendLine(netDev.ifEmpty { "none" })
-            appendLine("--- Neigh (wlan0) ---")
-            appendLine(arpSection.ifEmpty { "none" })
-            appendLine("--- IP Rule ---")
-            appendLine(ipRules.ifEmpty { "none" })
-            appendLine("--- Route ---")
-            appendLine(ipRoutes.ifEmpty { "none" })
+            appendLine("\n--- SU Check ---")
+            appendLine(suCheck)
+            appendLine("\n--- Tethering (no spam) ---")
+            appendLine(connInfo)
+            appendLine("\n--- NetDev (rx/tx) ---")
+            appendLine(netDev)
+            appendLine("\n--- Neigh (wlan0) ---")
+            appendLine(neighWlan)
+            appendLine("\n--- IP Rule (FULL) ---")
+            appendLine(ipRulesFull)
+            appendLine("\n--- Routes ---")
+            appendLine("[table 10]\n$t10")
+            appendLine("[table 20]\n$t20")
+            appendLine("[table 30]\n$t30")
+            appendLine("[table 1010]\n$t1010")
+            appendLine("[table 1021]\n$t1021")
+            appendLine("[table main]\n$tMain")
+            appendLine("\n--- iptables NAT ---")
+            appendLine(iptablesNat)
+            appendLine("\n--- iptables FORWARD ---")
+            appendLine(iptablesFwd)
+            appendLine("\n--- settings global ---")
+            appendLine(settingsDump)
+            appendLine("\n--- getprop (byd/tether/softap) ---")
+            appendLine(propsDump)
+            appendLine("\n--- TetherRunner inspect (Methods) ---")
+            appendLine(methodsDump)
         }.trim()
     }
 
