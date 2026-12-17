@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -27,6 +28,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class HotspotService : Service() {
 
@@ -96,33 +98,73 @@ class HotspotService : Service() {
     }
 
     private fun performToggleBluetooth() {
+        val target = !HotspotStore.state.value.isBluetoothOn
+        // Instant optimistic feedback
+        HotspotStore.update {
+            it.copy(
+                isBluetoothOn = target,
+                lastStatusMessage = if (target) "กำลังเปิดบลูทูธ..." else "กำลังปิดบลูทูธ..."
+            )
+        }
         scope.launch {
-            val target = !HotspotStore.state.value.isBluetoothOn
             val (_, msg) = AdbHotspotBridge.toggleBluetooth(this@HotspotService, target)
             HotspotStore.update { it.copy(lastStatusMessage = msg) }
         }
     }
 
     private fun performToggleWifi() {
+        val target = !HotspotStore.state.value.isSystemWifiOn
+        HotspotStore.update {
+            it.copy(
+                isSystemWifiOn = target,
+                lastStatusMessage = if (target) "กำลังเปิด Wi-Fi..." else "กำลังปิด Wi-Fi..."
+            )
+        }
         scope.launch {
-            val target = !HotspotStore.state.value.isSystemWifiOn
             val (_, msg) = AdbHotspotBridge.toggleSystemWifi(this@HotspotService, target)
             HotspotStore.update { it.copy(lastStatusMessage = msg) }
         }
     }
 
     private fun performToggleHotspot() {
-        scope.launch {
-            val current = HotspotStore.state.value
-            val targetOn = !current.isHotspotOn
+        val current = HotspotStore.state.value
+        if (current.isTogglingHotspot) return
+        val targetOn = !current.isHotspotOn
 
-            if (current.hotspotMode == HotspotMode.WIFI_DIRECT) {
-                toggleWifiDirectHotspot(current, targetOn)
-            } else {
-                toggleStandardHotspot(current, targetOn)
-            }
-            updateNotification()
+        // Instant UI feedback so touch feels snappy
+        HotspotStore.update {
+            it.copy(
+                isTogglingHotspot = true,
+                lastStatusMessage = if (targetOn) {
+                    "กำลังเปิด ${current.hotspotMode.label}..."
+                } else {
+                    "กำลังปิด ${current.hotspotMode.label}..."
+                }
+            )
         }
+
+        scope.launch {
+            try {
+                if (current.hotspotMode == HotspotMode.WIFI_DIRECT) {
+                    toggleWifiDirectHotspot(current, targetOn)
+                } else {
+                    toggleStandardHotspot(current, targetOn)
+                }
+            } finally {
+                HotspotStore.update { it.copy(isTogglingHotspot = false) }
+                updateNotification()
+            }
+        }
+    }
+
+    private suspend fun waitUntilWifiEnabled(maxWaitMs: Long = 4000L): Boolean {
+        val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return false
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < maxWaitMs) {
+            if (wm.isWifiEnabled) return true
+            delay(250L)
+        }
+        return wm.isWifiEnabled
     }
 
     private suspend fun toggleWifiDirectHotspot(
@@ -136,13 +178,28 @@ class HotspotService : Service() {
                 current.persistentPassword
             }
 
-            HotspotStore.update { it.copy(lastStatusMessage = "กำลังเปิด Wi-Fi Direct...") }
+            HotspotStore.update { it.copy(lastStatusMessage = "กำลังเตรียม Wi-Fi และ Location ของรถ...") }
 
-            // Wi-Fi must be enabled for WifiP2pManager to create a group
+            // Ensure Wi-Fi + Location are enabled before WifiP2pManager.createGroup()
             if (AdbHotspotBridge.isConnected()) {
-                AdbHotspotBridge.toggleSystemWifi(this@HotspotService, true)
-                delay(700L)
+                AdbHotspotBridge.prepareForWifiDirect(this@HotspotService)
+            } else {
+                runCatching {
+                    @Suppress("DEPRECATION")
+                    val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                    @Suppress("DEPRECATION")
+                    if (wm != null && !wm.isWifiEnabled) wm.isWifiEnabled = true
+                }
             }
+
+            val wifiReady = waitUntilWifiEnabled(4000L)
+            HotspotStore.update { it.copy(isSystemWifiOn = wifiReady) }
+            if (wifiReady) {
+                // Give wpa_supplicant & p2p subsystem time to initialize after Wi-Fi turns on
+                delay(550L)
+            }
+
+            HotspotStore.update { it.copy(lastStatusMessage = "กำลังสร้างจุดปล่อยสัญญาณ Wi-Fi Direct...") }
 
             val deferred = CompletableDeferred<DirectGroupResult>()
             WifiDirectHotspotManager.startDirectGroup(
@@ -154,11 +211,16 @@ class HotspotService : Service() {
                 if (!deferred.isCompleted) deferred.complete(res)
             }
 
-            val res = deferred.await()
+            val res = withTimeoutOrNull(8000L) { deferred.await() } ?: DirectGroupResult(
+                success = false,
+                message = "หมดเวลารอ Wi-Fi Direct — ลองกดเปิดอีกครั้ง",
+                errorDetail = "startDirectGroup timeout (8s)"
+            )
+
             if (res.success) {
                 var p2pIface = res.ifaceName
                 if (p2pIface.isBlank() && AdbHotspotBridge.isConnected()) {
-                    delay(400L)
+                    delay(350L)
                     p2pIface = AdbHotspotBridge.findP2pInterface(this@HotspotService).orEmpty()
                 }
 
@@ -170,6 +232,7 @@ class HotspotService : Service() {
 
                 lastRxBytes = -1L
                 lastTxBytes = -1L
+                HotspotStore.updateTelemetry { it.copy(remainingSeconds = current.autoOffMinutes * 60) }
                 HotspotStore.update {
                     it.copy(
                         isHotspotOn = true,
@@ -178,8 +241,8 @@ class HotspotService : Service() {
                         liveDirectSsid = res.networkName,
                         liveDirectPassword = res.passphrase.ifBlank { passToUse },
                         p2pInterface = p2pIface,
-                        remainingSeconds = it.autoOffMinutes * 60,
-                        lastStatusMessage = "เปิด Wi-Fi Direct แล้ว$tetherNote",
+                        lastDirectError = "${res.errorDetail}$tetherNote",
+                        lastStatusMessage = "พร้อมสแกน QR (${res.networkName})$tetherNote",
                         adbLog = "Wi-Fi Direct: ${res.networkName} ($p2pIface)$tetherNote"
                     )
                 }
@@ -187,8 +250,12 @@ class HotspotService : Service() {
                 HotspotStore.update {
                     it.copy(
                         isHotspotOn = false,
+                        liveDirectSsid = "",
+                        liveDirectPassword = "",
+                        p2pInterface = "",
+                        lastDirectError = res.errorDetail,
                         lastStatusMessage = res.message,
-                        adbLog = res.message
+                        adbLog = "${res.message}\n(${res.errorDetail})"
                     )
                 }
             }
@@ -201,19 +268,23 @@ class HotspotService : Service() {
             WifiDirectHotspotManager.stopDirectGroup(this@HotspotService) {
                 if (!done.isCompleted) done.complete(it)
             }
-            done.await()
+            withTimeoutOrNull(3000L) { done.await() }
             lastRxBytes = -1L
             lastTxBytes = -1L
+            HotspotStore.updateTelemetry {
+                it.copy(
+                    remainingSeconds = current.autoOffMinutes * 60,
+                    downloadBytesPerSec = 0L,
+                    uploadBytesPerSec = 0L
+                )
+            }
             HotspotStore.update {
                 it.copy(
                     isHotspotOn = false,
                     liveDirectSsid = "",
                     liveDirectPassword = "",
                     p2pInterface = "",
-                    downloadBytesPerSec = 0L,
-                    uploadBytesPerSec = 0L,
                     clients = emptyList(),
-                    remainingSeconds = it.autoOffMinutes * 60,
                     lastStatusMessage = "ปิด Wi-Fi Direct แล้ว"
                 )
             }
@@ -234,13 +305,17 @@ class HotspotService : Service() {
 
         lastRxBytes = -1L
         lastTxBytes = -1L
+        HotspotStore.updateTelemetry {
+            it.copy(
+                remainingSeconds = current.autoOffMinutes * 60,
+                downloadBytesPerSec = if (!targetOn) 0L else it.downloadBytesPerSec,
+                uploadBytesPerSec = if (!targetOn) 0L else it.uploadBytesPerSec
+            )
+        }
         HotspotStore.update {
             it.copy(
                 isAdbConnected = AdbHotspotBridge.isConnected(),
                 isHotspotOn = if (usedPrivileged) targetOn else it.isHotspotOn,
-                remainingSeconds = it.autoOffMinutes * 60,
-                downloadBytesPerSec = if (!targetOn) 0L else it.downloadBytesPerSec,
-                uploadBytesPerSec = if (!targetOn) 0L else it.uploadBytesPerSec,
                 clients = if (!targetOn && usedPrivileged) emptyList() else it.clients,
                 lastStatusMessage = msg,
                 adbLog = msg
@@ -261,25 +336,29 @@ class HotspotService : Service() {
                 tickCounter++
                 val s = HotspotStore.state.value
 
-                // Sync Bluetooth & Wi-Fi state periodically
-                if (tickCounter % 10 == 0 && s.isAdbConnected) {
-                    val (btOn, wifiOn) = AdbHotspotBridge.queryRadioStates(this@HotspotService)
-                    HotspotStore.update { it.copy(isBluetoothOn = btOn, isSystemWifiOn = wifiOn) }
+                // Local Android API radio sync every 5s (zero ADB traffic!)
+                if (tickCounter % 5 == 0) {
+                    val (btOn, wifiOn) = AdbHotspotBridge.queryLocalRadioStates(this@HotspotService)
+                    if (btOn != s.isBluetoothOn || wifiOn != s.isSystemWifiOn) {
+                        HotspotStore.update { it.copy(isBluetoothOn = btOn, isSystemWifiOn = wifiOn) }
+                    }
                 }
 
-                if (!s.isHotspotOn) continue
+                if (!s.isHotspotOn || s.isTogglingHotspot) continue
 
-                // Sample live Download/Upload speed & data usage every 2 seconds
-                if (tickCounter % 2 == 0 && s.isAdbConnected) {
+                // Read live Download/Upload speed locally every 2s (zero ADB lag); ADB fallback only every 6s if needed
+                if (tickCounter % 2 == 0) {
                     val activeIface = if (s.hotspotMode == HotspotMode.WIFI_DIRECT) {
-                        s.p2pInterface.ifBlank {
-                            AdbHotspotBridge.findP2pInterface(this@HotspotService).orEmpty()
-                        }
+                        s.p2pInterface
                     } else {
                         "wlan0"
                     }
                     if (activeIface.isNotBlank()) {
-                        val sample = AdbHotspotBridge.readInterfaceRxTx(this@HotspotService, activeIface)
+                        val sample = AdbHotspotBridge.readInterfaceRxTxFast(
+                            context = this@HotspotService,
+                            iface = activeIface,
+                            allowAdbFallback = (tickCounter % 6 == 0)
+                        )
                         val now = System.currentTimeMillis()
                         if (sample != null) {
                             val (rx, tx) = sample
@@ -295,7 +374,7 @@ class HotspotService : Service() {
                                     deltaBytes = dDown + dUp,
                                     downBps = downBps,
                                     upBps = upBps,
-                                    persist = (tickCounter % 10 == 0)
+                                    persist = (tickCounter % 16 == 0)
                                 )
                             }
                             lastRxBytes = rx
@@ -305,20 +384,21 @@ class HotspotService : Service() {
                     }
                 }
 
-                // Poll real ARP clients every 10s
-                if (tickCounter % 10 == 0 && s.isAdbConnected) {
+                // Poll real ARP clients every 15s (reduced frequency to avoid ADB contention)
+                if (tickCounter % 15 == 0 && s.isAdbConnected) {
                     val found = AdbHotspotBridge.getConnectedClients(this@HotspotService)
-                    HotspotStore.update {
-                        it.copy(
-                            clients = found,
-                            remainingSeconds = if (found.isNotEmpty()) it.autoOffMinutes * 60 else it.remainingSeconds
-                        )
+                    if (found != s.clients) {
+                        HotspotStore.update { it.copy(clients = found) }
+                    }
+                    if (found.isNotEmpty()) {
+                        HotspotStore.updateTelemetry { it.copy(remainingSeconds = s.autoOffMinutes * 60) }
                     }
                 }
 
                 val latest = HotspotStore.state.value
+                val tel = HotspotStore.telemetry.value
                 if (latest.clients.isEmpty()) {
-                    val nextSec = (latest.remainingSeconds - 1).coerceAtLeast(0)
+                    val nextSec = (tel.remainingSeconds - 1).coerceAtLeast(0)
                     if (nextSec == 0) {
                         if (latest.hotspotMode == HotspotMode.WIFI_DIRECT) {
                             toggleWifiDirectHotspot(latest, false)
@@ -331,18 +411,16 @@ class HotspotService : Service() {
                                 it.copy(lastStatusMessage = "ไม่มีการเชื่อมต่อครบ ${it.autoOffMinutes} นาที — ปิดอัตโนมัติแล้ว")
                             }
                         } else {
+                            HotspotStore.updateTelemetry { it.copy(remainingSeconds = latest.autoOffMinutes * 60) }
                             HotspotStore.update {
-                                it.copy(
-                                    remainingSeconds = it.autoOffMinutes * 60,
-                                    lastStatusMessage = "ครบ ${it.autoOffMinutes} นาทีแล้ว — กรุณากดปิด Hotspot"
-                                )
+                                it.copy(lastStatusMessage = "ครบ ${it.autoOffMinutes} นาทีแล้ว — กรุณากดปิด Hotspot")
                             }
                         }
                     } else {
-                        HotspotStore.update { it.copy(remainingSeconds = nextSec) }
+                        HotspotStore.updateTelemetry { it.copy(remainingSeconds = nextSec) }
                     }
                 }
-                if (tickCounter % 5 == 0) {
+                if (tickCounter % 10 == 0) {
                     updateNotification()
                 }
             }
@@ -365,6 +443,7 @@ class HotspotService : Service() {
 
     private fun buildNotification(): Notification {
         val s = HotspotStore.state.value
+        val t = HotspotStore.telemetry.value
         val openAppIntent = PendingIntent.getActivity(
             this,
             0,
@@ -377,10 +456,10 @@ class HotspotService : Service() {
             Intent(this, HotspotService::class.java).apply { action = ACTION_TOGGLE_HOTSPOT },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val mm = s.remainingSeconds / 60
-        val ss = s.remainingSeconds % 60
+        val mm = t.remainingSeconds / 60
+        val ss = t.remainingSeconds % 60
         val content = if (s.isHotspotOn) {
-            "${s.hotspotMode.label} • ↓${formatSpeed(s.downloadBytesPerSec)} • ${s.clients.size} เครื่อง • ${String.format("%02d:%02d", mm, ss)}"
+            "${s.hotspotMode.label} • ↓${formatSpeed(t.downloadBytesPerSec)} • ${s.clients.size} เครื่อง • ${String.format("%02d:%02d", mm, ss)}"
         } else {
             "สแตนด์บายในพื้นหลัง • แตะเพื่อจัดการ Hotspot"
         }

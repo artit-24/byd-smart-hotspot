@@ -53,8 +53,26 @@ fun formatSpeed(bytesPerSec: Long): String {
     }
 }
 
+/**
+ * High-frequency telemetry & countdown state kept in a separate StateFlow so
+ * 1-second timer / speed ticks do NOT recompose the whole Compose UI tree.
+ */
+data class HotspotTelemetryState(
+    val remainingSeconds: Int = 600,
+    val downloadBytesPerSec: Long = 0L,
+    val uploadBytesPerSec: Long = 0L,
+    val usageTodayBytes: Long = 0L,
+    val usageTotalBytes: Long = 0L,
+    val usageStartDate: String = todayDisplayDate(),
+    val usageTodayDate: String = todayIsoDate()
+)
+
+/**
+ * Low-frequency UI & configuration state.
+ */
 data class HotspotUiState(
     val isHotspotOn: Boolean = false,
+    val isTogglingHotspot: Boolean = false,
     val hotspotMode: HotspotMode = HotspotMode.WIFI_DIRECT,
     val band: WifiBand = WifiBand.BAND_5,
     val shareMode: ShareMode = ShareMode.PERSISTENT,
@@ -64,11 +82,11 @@ data class HotspotUiState(
     val liveDirectSsid: String = "",
     val liveDirectPassword: String = "",
     val p2pInterface: String = "",
+    val lastDirectError: String = "",
     val isBluetoothOn: Boolean = false,
     val isSystemWifiOn: Boolean = false,
     val isTrafficMonitorDisabled: Boolean = false,
     val autoOffMinutes: Int = 10,
-    val remainingSeconds: Int = 600,
     val isAdbConnected: Boolean = false,
     val isAdbConnecting: Boolean = false,
     val adbPort: Int = 5555,
@@ -77,12 +95,6 @@ data class HotspotUiState(
     val backgroundServiceEnabled: Boolean = true,
     val widgetX: Int = 36,
     val widgetY: Int = 140,
-    val downloadBytesPerSec: Long = 0L,
-    val uploadBytesPerSec: Long = 0L,
-    val usageTodayBytes: Long = 0L,
-    val usageTotalBytes: Long = 0L,
-    val usageStartDate: String = todayDisplayDate(),
-    val usageTodayDate: String = todayIsoDate(),
     val clients: List<ConnectedClient> = emptyList(),
     val lastStatusMessage: String = "พร้อมใช้งาน"
 ) {
@@ -103,6 +115,9 @@ data class HotspotUiState(
             activePassword
         }
 
+    val isLiveBroadcasting: Boolean
+        get() = isHotspotOn && (hotspotMode == HotspotMode.STANDARD_AP || liveDirectSsid.isNotBlank())
+
     val qrPayload: String
         get() = "WIFI:T:WPA;S:${displaySsid};P:${displayPassword};;"
 }
@@ -118,7 +133,15 @@ object HotspotStore {
     private val _state = MutableStateFlow(HotspotUiState())
     val state: StateFlow<HotspotUiState> = _state.asStateFlow()
 
+    private val _telemetry = MutableStateFlow(HotspotTelemetryState())
+    val telemetry: StateFlow<HotspotTelemetryState> = _telemetry.asStateFlow()
+
+    @Volatile
+    private var loaded = false
+
     fun load(context: Context) {
+        if (loaded) return
+        loaded = true
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedSsid = prefs.getString("ssid", null)
         val ssid = if (savedSsid.isNullOrBlank()) "BYD-ATTO3" else savedSsid
@@ -147,7 +170,6 @@ object HotspotStore {
                 ssid = ssid,
                 persistentPassword = pass,
                 autoOffMinutes = mins,
-                remainingSeconds = mins * 60,
                 adbPort = port,
                 band = band,
                 shareMode = mode,
@@ -155,7 +177,12 @@ object HotspotStore {
                 floatingWidgetEnabled = widget,
                 backgroundServiceEnabled = bg,
                 widgetX = wx,
-                widgetY = wy,
+                widgetY = wy
+            )
+        }
+        _telemetry.update {
+            it.copy(
+                remainingSeconds = mins * 60,
                 usageTodayBytes = savedTodayBytes,
                 usageTotalBytes = savedTotalBytes,
                 usageStartDate = savedStartDate,
@@ -166,6 +193,7 @@ object HotspotStore {
 
     fun savePrefs(context: Context) {
         val s = _state.value
+        val t = _telemetry.value
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putString("ssid", s.ssid)
             .putString("password", s.persistentPassword)
@@ -178,44 +206,58 @@ object HotspotStore {
             .putBoolean("bg_service", s.backgroundServiceEnabled)
             .putInt("widget_x", s.widgetX)
             .putInt("widget_y", s.widgetY)
-            .putLong("usage_today_bytes", s.usageTodayBytes)
-            .putLong("usage_total_bytes", s.usageTotalBytes)
-            .putString("usage_start_date", s.usageStartDate)
-            .putString("usage_today_date", s.usageTodayDate)
+            .putLong("usage_today_bytes", t.usageTodayBytes)
+            .putLong("usage_total_bytes", t.usageTotalBytes)
+            .putString("usage_start_date", t.usageStartDate)
+            .putString("usage_today_date", t.usageTodayDate)
+            .apply()
+    }
+
+    fun saveUsagePrefs(context: Context) {
+        val t = _telemetry.value
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putLong("usage_today_bytes", t.usageTodayBytes)
+            .putLong("usage_total_bytes", t.usageTotalBytes)
+            .putString("usage_start_date", t.usageStartDate)
+            .putString("usage_today_date", t.usageTodayDate)
             .apply()
     }
 
     fun recordDataUsage(context: Context, deltaBytes: Long, downBps: Long, upBps: Long, persist: Boolean = false) {
         val todayIso = todayIsoDate()
         val safeDelta = deltaBytes.coerceAtLeast(0L)
-        _state.update { s ->
-            val baseToday = if (s.usageTodayDate == todayIso) s.usageTodayBytes else 0L
-            s.copy(
+        _telemetry.update { t ->
+            val baseToday = if (t.usageTodayDate == todayIso) t.usageTodayBytes else 0L
+            t.copy(
                 downloadBytesPerSec = downBps.coerceAtLeast(0L),
                 uploadBytesPerSec = upBps.coerceAtLeast(0L),
                 usageTodayBytes = baseToday + safeDelta,
-                usageTotalBytes = s.usageTotalBytes + safeDelta,
+                usageTotalBytes = t.usageTotalBytes + safeDelta,
                 usageTodayDate = todayIso
             )
         }
-        if (persist) savePrefs(context)
+        if (persist) saveUsagePrefs(context)
     }
 
     fun resetDataUsage(context: Context) {
         val startStr = todayDisplayDate()
         val todayIso = todayIsoDate()
-        _state.update {
+        _telemetry.update {
             it.copy(
                 downloadBytesPerSec = 0L,
                 uploadBytesPerSec = 0L,
                 usageTodayBytes = 0L,
                 usageTotalBytes = 0L,
                 usageStartDate = startStr,
-                usageTodayDate = todayIso,
-                lastStatusMessage = "รีเซ็ตสถิติการใช้ข้อมูลเริ่มนับใหม่แล้ว"
+                usageTodayDate = todayIso
             )
         }
-        savePrefs(context)
+        _state.update { it.copy(lastStatusMessage = "รีเซ็ตสถิติการใช้ข้อมูลเริ่มนับใหม่แล้ว") }
+        saveUsagePrefs(context)
+    }
+
+    fun updateTelemetry(transform: (HotspotTelemetryState) -> HotspotTelemetryState) {
+        _telemetry.update(transform)
     }
 
     fun saveWidgetPosition(context: Context, x: Int, y: Int) {

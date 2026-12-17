@@ -45,7 +45,8 @@ class FloatingWidgetService : Service() {
     private var params: WindowManager.LayoutParams? = null
     private var expanded = false
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private var collectJob: Job? = null
+    private var stateCollectJob: Job? = null
+    private var telemetryCollectJob: Job? = null
 
     private lateinit var compactRow: LinearLayout
     private lateinit var expandedCol: LinearLayout
@@ -91,8 +92,11 @@ class FloatingWidgetService : Service() {
         }
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         buildFloatingWidget()
-        collectJob = scope.launch {
-            HotspotStore.state.collectLatest { updateUi() }
+        stateCollectJob = scope.launch {
+            HotspotStore.state.collectLatest { updateStateUi() }
+        }
+        telemetryCollectJob = scope.launch {
+            HotspotStore.telemetry.collectLatest { updateTelemetryUi() }
         }
     }
 
@@ -208,6 +212,7 @@ class FloatingWidgetService : Service() {
         }
 
         val s = HotspotStore.state.value
+        val t = HotspotStore.telemetry.value
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -222,7 +227,6 @@ class FloatingWidgetService : Service() {
         }
         params = lp
 
-        // Outer luxury obsidian-sapphire glass card with champagne-gold / cyan rim
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = gradientPillDrawable("#F5070D1B", "#F0101B33", "#99D4AF37", 24)
@@ -232,7 +236,7 @@ class FloatingWidgetService : Service() {
             }
         }
 
-        // ---- COMPACT PILL ROW (draggable handle) ----
+        // ---- COMPACT PILL ROW ----
         compactRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -274,7 +278,7 @@ class FloatingWidgetService : Service() {
         }
 
         statusText = TextView(this).apply {
-            text = "Wi-Fi Direct • ปิด"
+            text = "ปิดอยู่"
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
@@ -283,7 +287,7 @@ class FloatingWidgetService : Service() {
         statusLine.addView(statusText)
 
         metaText = TextView(this).apply {
-            text = "BYD • 5G • 0 เครื่อง"
+            text = "Wi-Fi Direct • 5G"
             textSize = 10f
             setTextColor(Color.parseColor("#67E8F9"))
         }
@@ -306,7 +310,7 @@ class FloatingWidgetService : Service() {
         compactRow.addView(expandToggleBtn)
         attachDragListener(compactRow) { toggleExpanded() }
 
-        // ---- EXPANDED LUXURY CONTROL CENTER ----
+        // ---- EXPANDED CONTROL CENTER ----
         expandedCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -323,7 +327,6 @@ class FloatingWidgetService : Service() {
         }
         expandedCol.addView(divider)
 
-        // 1) 3-MODE QUICK TOGGLES: Bluetooth | Wi-Fi | Wi-Fi Direct
         val modeLabel = TextView(this).apply {
             text = "โหมดการเชื่อมต่อ"
             textSize = 10.5f
@@ -371,7 +374,6 @@ class FloatingWidgetService : Service() {
         radioRow.addView(directModeBtn)
         expandedCol.addView(radioRow)
 
-        // 2) WI-FI DIRECT SUB-PANEL: Data Usage, Date Range, Live Download/Upload Speed, Today, Reset
         val telemetryCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = pillDrawable("#CC0B1426", "#4D00E5FF", 1, 16)
@@ -408,7 +410,6 @@ class FloatingWidgetService : Service() {
         telHeader.addView(resetBtn)
         telemetryCard.addView(telHeader)
 
-        // Speed row: Download & Upload
         val speedRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, dp(6))
@@ -432,7 +433,6 @@ class FloatingWidgetService : Service() {
         speedRow.addView(speedUpText)
         telemetryCard.addView(speedRow)
 
-        // Usage row: Today & Total
         val usageRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, dp(4))
@@ -456,14 +456,13 @@ class FloatingWidgetService : Service() {
         telemetryCard.addView(usageRow)
 
         usageDateRangeText = TextView(this).apply {
-            text = "ตั้งแต่ ${s.usageStartDate} ถึง ${todayDisplayDate()}"
+            text = "ตั้งแต่ ${t.usageStartDate} ถึง ${todayDisplayDate()}"
             textSize = 9.5f
             setTextColor(Color.parseColor("#94A3B8"))
         }
         telemetryCard.addView(usageDateRangeText)
         expandedCol.addView(telemetryCard)
 
-        // 3) Quick Band / Mode / QR / Fullscreen rows
         val rowChips1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -566,15 +565,20 @@ class FloatingWidgetService : Service() {
         }
 
         val title = TextView(this).apply {
-            text = "สแกนเชื่อมต่อ ${s.hotspotMode.label}"
-            textSize = 15f
+            text = if (s.isLiveBroadcasting) {
+                "พร้อมสแกน • ${s.hotspotMode.label}"
+            } else {
+                "ยังไม่ได้เปิดปล่อยสัญญาณ • กดเปิดก่อนสแกน"
+            }
+            textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#FDE68A"))
+            setTextColor(Color.parseColor(if (s.isLiveBroadcasting) "#34D399" else "#FCD34D"))
             setPadding(0, 0, 0, dp(10))
         }
         val qrFrame = LinearLayout(this).apply {
             background = pillDrawable("#FFFFFF", null, 0, 18)
             setPadding(dp(10), dp(10), dp(10), dp(10))
+            alpha = if (s.isLiveBroadcasting) 1f else 0.45f
         }
         val img = ImageView(this).apply {
             setImageBitmap(qrBitmap)
@@ -613,27 +617,30 @@ class FloatingWidgetService : Service() {
         runCatching { windowManager?.addView(card, qrParams) }
     }
 
-    private fun updateUi() {
+    /**
+     * Updates button drawables & mode styling ONLY when low-frequency state changes.
+     */
+    private fun updateStateUi() {
         val s = HotspotStore.state.value
-        val mm = s.remainingSeconds / 60
-        val ss = s.remainingSeconds % 60
-        val timerStr = String.format("%02d:%02d", mm, ss)
 
-        if (s.isHotspotOn) {
-            statusDot.background = pillDrawable("#10B981", null, 0, 5)
-            statusText.text = "เปิด • $timerStr"
-            quickPowerBtn.background = gradientPillDrawable("#00E5FF", "#10B981", null, 20)
-            quickPowerBtn.setColorFilter(Color.parseColor("#070D1B"))
-            metaText.text = "↓${formatSpeed(s.downloadBytesPerSec)} • ↑${formatSpeed(s.uploadBytesPerSec)}"
-        } else {
-            statusDot.background = pillDrawable("#64748B", null, 0, 5)
-            statusText.text = "ปิดอยู่"
-            quickPowerBtn.background = pillDrawable("#162036", "#475569", 1, 20)
-            quickPowerBtn.setColorFilter(Color.WHITE)
-            metaText.text = "${s.hotspotMode.label} • ${s.band.shortLabel}"
+        when {
+            s.isTogglingHotspot -> {
+                statusDot.background = pillDrawable("#F59E0B", null, 0, 5)
+                quickPowerBtn.background = pillDrawable("#33250B", "#F59E0B", 1, 20)
+                quickPowerBtn.setColorFilter(Color.parseColor("#FDE68A"))
+            }
+            s.isHotspotOn -> {
+                statusDot.background = pillDrawable("#10B981", null, 0, 5)
+                quickPowerBtn.background = gradientPillDrawable("#00E5FF", "#10B981", null, 20)
+                quickPowerBtn.setColorFilter(Color.parseColor("#070D1B"))
+            }
+            else -> {
+                statusDot.background = pillDrawable("#64748B", null, 0, 5)
+                quickPowerBtn.background = pillDrawable("#162036", "#475569", 1, 20)
+                quickPowerBtn.setColorFilter(Color.WHITE)
+            }
         }
 
-        // 3-Mode toggle visuals
         if (s.isBluetoothOn) {
             btModeBtn.background = pillDrawable("#172554", "#3B82F6", 1, 12)
             btModeBtn.setTextColor(Color.parseColor("#93C5FD"))
@@ -658,13 +665,6 @@ class FloatingWidgetService : Service() {
             directModeBtn.setTextColor(Color.parseColor("#CBD5E1"))
         }
 
-        // Telemetry updates
-        speedDownText.text = "ดาวน์โหลด: ${formatSpeed(s.downloadBytesPerSec)}"
-        speedUpText.text = "อัปโหลด: ${formatSpeed(s.uploadBytesPerSec)}"
-        usageTodayText.text = "วันนี้: ${formatBytes(s.usageTodayBytes)}"
-        usageTotalText.text = "รวมทั้งหมด: ${formatBytes(s.usageTotalBytes)}"
-        usageDateRangeText.text = "ตั้งแต่ ${s.usageStartDate} ถึง ${todayDisplayDate()}"
-
         bandChip.text = "คลื่น: ${s.band.label}"
         if (s.shareMode == ShareMode.ONE_TIME) {
             modeChip.text = "ครั้งเดียว"
@@ -675,10 +675,45 @@ class FloatingWidgetService : Service() {
             modeChip.background = pillDrawable("#102A28", "#10B981", 1, 12)
             modeChip.setTextColor(Color.parseColor("#6EE7B7"))
         }
+
+        updateTelemetryUi()
+    }
+
+    /**
+     * Lightweight text-only update for 1-second timer & speed ticks (zero drawable allocation).
+     */
+    private fun updateTelemetryUi() {
+        val s = HotspotStore.state.value
+        val t = HotspotStore.telemetry.value
+        val mm = t.remainingSeconds / 60
+        val ss = t.remainingSeconds % 60
+        val timerStr = String.format("%02d:%02d", mm, ss)
+
+        when {
+            s.isTogglingHotspot -> {
+                statusText.text = "กำลังสลับ..."
+                metaText.text = s.lastStatusMessage
+            }
+            s.isHotspotOn -> {
+                statusText.text = "เปิด • $timerStr"
+                metaText.text = "↓${formatSpeed(t.downloadBytesPerSec)} • ↑${formatSpeed(t.uploadBytesPerSec)}"
+            }
+            else -> {
+                statusText.text = "ปิดอยู่"
+                metaText.text = "${s.hotspotMode.label} • ${s.band.shortLabel}"
+            }
+        }
+
+        speedDownText.text = "ดาวน์โหลด: ${formatSpeed(t.downloadBytesPerSec)}"
+        speedUpText.text = "อัปโหลด: ${formatSpeed(t.uploadBytesPerSec)}"
+        usageTodayText.text = "วันนี้: ${formatBytes(t.usageTodayBytes)}"
+        usageTotalText.text = "รวมทั้งหมด: ${formatBytes(t.usageTotalBytes)}"
+        usageDateRangeText.text = "ตั้งแต่ ${t.usageStartDate} ถึง ${todayDisplayDate()}"
     }
 
     override fun onDestroy() {
-        collectJob?.cancel()
+        stateCollectJob?.cancel()
+        telemetryCollectJob?.cancel()
         rootView?.let { runCatching { windowManager?.removeView(it) } }
         qrOverlayView?.let { runCatching { windowManager?.removeView(it) } }
         super.onDestroy()

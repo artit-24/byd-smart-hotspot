@@ -14,7 +14,8 @@ data class DirectGroupResult(
     val networkName: String = "",
     val passphrase: String = "",
     val ifaceName: String = "",
-    val message: String = ""
+    val message: String = "",
+    val errorDetail: String = ""
 )
 
 object WifiDirectHotspotManager {
@@ -45,6 +46,14 @@ object WifiDirectHotspotManager {
         return prefixed.take(32)
     }
 
+    private fun reasonLabel(reason: Int): String = when (reason) {
+        WifiP2pManager.P2P_UNSUPPORTED -> "P2P_UNSUPPORTED ($reason)"
+        WifiP2pManager.BUSY -> "BUSY ($reason)"
+        WifiP2pManager.ERROR -> "ERROR ($reason)"
+        WifiP2pManager.NO_SERVICE_REQUESTS -> "NO_SERVICE_REQUESTS ($reason)"
+        else -> "CODE_$reason"
+    }
+
     @SuppressLint("MissingPermission")
     fun startDirectGroup(
         context: Context,
@@ -56,7 +65,13 @@ object WifiDirectHotspotManager {
         mainHandler.post {
             val (mgr, ch) = ensureChannel(context)
             if (mgr == null || ch == null) {
-                onResult(DirectGroupResult(false, message = "อุปกรณ์นี้ไม่รองรับ Wi-Fi Direct"))
+                onResult(
+                    DirectGroupResult(
+                        success = false,
+                        message = "อุปกรณ์นี้ไม่รองรับ Wi-Fi Direct",
+                        errorDetail = "WifiP2pManager or Channel is null"
+                    )
+                )
                 return@post
             }
 
@@ -64,20 +79,20 @@ object WifiDirectHotspotManager {
             mgr.removeGroup(ch, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() {
                     mainHandler.postDelayed({
-                        createGroupInternal(mgr, ch, desiredSsid, desiredPassword, band, onResult)
+                        createGroupWithFallback(mgr, ch, desiredSsid, desiredPassword, band, onResult)
                     }, 350L)
                 }
 
                 override fun onFailure(reason: Int) {
                     // Proceed even if no group existed previously
-                    createGroupInternal(mgr, ch, desiredSsid, desiredPassword, band, onResult)
+                    createGroupWithFallback(mgr, ch, desiredSsid, desiredPassword, band, onResult)
                 }
             })
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun createGroupInternal(
+    private fun createGroupWithFallback(
         mgr: WifiP2pManager,
         ch: WifiP2pManager.Channel,
         desiredSsid: String,
@@ -85,21 +100,6 @@ object WifiDirectHotspotManager {
         band: WifiBand,
         onResult: (DirectGroupResult) -> Unit
     ) {
-        val listener = object : WifiP2pManager.ActionListener {
-            override fun onSuccess() {
-                pollGroupInfo(mgr, ch, attemptsLeft = 6, onResult = onResult)
-            }
-
-            override fun onFailure(reason: Int) {
-                val reasonText = when (reason) {
-                    WifiP2pManager.P2P_UNSUPPORTED -> "ไม่รองรับ Wi-Fi Direct"
-                    WifiP2pManager.BUSY -> "ระบบ Wi-Fi Direct กำลังยุ่ง ลองกดอีกครั้ง"
-                    else -> "สร้างกลุ่ม Wi-Fi Direct ไม่สำเร็จ (code=$reason)"
-                }
-                onResult(DirectGroupResult(false, message = reasonText))
-            }
-        }
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val directSsid = buildDirectSsid(desiredSsid)
             val safePass = desiredPassword.trim().let {
@@ -119,13 +119,48 @@ object WifiDirectHotspotManager {
             }.getOrNull()
 
             if (config != null) {
-                mgr.createGroup(ch, config, listener)
-            } else {
-                mgr.createGroup(ch, listener)
+                mgr.createGroup(ch, config, object : WifiP2pManager.ActionListener {
+                    override fun onSuccess() {
+                        pollGroupInfo(mgr, ch, attemptsLeft = 10, note = "custom-config", onResult = onResult)
+                    }
+
+                    override fun onFailure(reason: Int) {
+                        val firstErr = "custom createGroup failed: ${reasonLabel(reason)}"
+                        // Fallback to default system-managed P2P group if ROM rejects custom config/band
+                        mainHandler.postDelayed({
+                            createLegacyGroup(mgr, ch, firstErr, onResult)
+                        }, 300L)
+                    }
+                })
+                return
             }
-        } else {
-            mgr.createGroup(ch, listener)
         }
+        createLegacyGroup(mgr, ch, "", onResult)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun createLegacyGroup(
+        mgr: WifiP2pManager,
+        ch: WifiP2pManager.Channel,
+        previousError: String,
+        onResult: (DirectGroupResult) -> Unit
+    ) {
+        mgr.createGroup(ch, object : WifiP2pManager.ActionListener {
+            override fun onSuccess() {
+                pollGroupInfo(mgr, ch, attemptsLeft = 10, note = "legacy-fallback", onResult = onResult)
+            }
+
+            override fun onFailure(reason: Int) {
+                val err = reasonLabel(reason)
+                val fullErr = if (previousError.isNotBlank()) "$previousError | legacy: $err" else "legacy: $err"
+                val userMsg = when (reason) {
+                    WifiP2pManager.P2P_UNSUPPORTED -> "ระบบรถไม่รองรับ Wi-Fi Direct ($err)"
+                    WifiP2pManager.BUSY -> "Wi-Fi Direct กำลังเตรียมระบบ ลองกดเปิดอีกครั้ง ($err)"
+                    else -> "เปิด Wi-Fi Direct ไม่สำเร็จ ($err) — ตรวจสิทธิ์ Location/Wi-Fi"
+                }
+                onResult(DirectGroupResult(false, message = userMsg, errorDetail = fullErr))
+            }
+        })
     }
 
     @SuppressLint("MissingPermission")
@@ -133,6 +168,7 @@ object WifiDirectHotspotManager {
         mgr: WifiP2pManager,
         ch: WifiP2pManager.Channel,
         attemptsLeft: Int,
+        note: String,
         onResult: (DirectGroupResult) -> Unit
     ) {
         mgr.requestGroupInfo(ch) { group ->
@@ -144,18 +180,20 @@ object WifiDirectHotspotManager {
                         networkName = group.networkName.orEmpty(),
                         passphrase = group.passphrase.orEmpty(),
                         ifaceName = iface,
-                        message = "เปิด Wi-Fi Direct สำเร็จ (${group.networkName})"
+                        message = "เปิด Wi-Fi Direct สำเร็จ (${group.networkName})",
+                        errorDetail = "OK ($note, iface=$iface)"
                     )
                 )
             } else if (attemptsLeft > 1) {
                 mainHandler.postDelayed({
-                    pollGroupInfo(mgr, ch, attemptsLeft - 1, onResult)
+                    pollGroupInfo(mgr, ch, attemptsLeft - 1, note, onResult)
                 }, 400L)
             } else {
                 onResult(
                     DirectGroupResult(
                         success = false,
-                        message = "เปิด Wi-Fi Direct แล้วแต่ยังไม่ได้รับข้อมูลกลุ่ม — ลองเปิด Wi-Fi ของรถแล้วกดอีกครั้ง"
+                        message = "สร้างกลุ่ม Wi-Fi Direct แล้วแต่รถยังไม่ส่งชื่อ/รหัสกลับมา (อาจติด Location/สิทธิ์)",
+                        errorDetail = "requestGroupInfo returned null after 10 attempts ($note)"
                     )
                 )
             }
