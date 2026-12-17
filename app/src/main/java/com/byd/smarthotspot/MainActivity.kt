@@ -44,6 +44,9 @@ import com.byd.smarthotspot.service.FloatingWidgetService
 import com.byd.smarthotspot.service.HotspotService
 import com.byd.smarthotspot.util.AdbHotspotBridge
 import com.byd.smarthotspot.util.QrCodeHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val BgDark = Color(0xFF0B111E)
 private val CardDark = Color(0xFF131C2E)
@@ -69,8 +72,7 @@ class MainActivity : ComponentActivity() {
         }
 
         val initialState = HotspotStore.state.value
-        val hasAdb = AdbHotspotBridge.checkPrivilegedAccess()
-        HotspotStore.update { it.copy(isAdbConnected = hasAdb) }
+        HotspotStore.update { it.copy(isAdbConnected = AdbHotspotBridge.isConnected()) }
 
         if (initialState.backgroundServiceEnabled) {
             HotspotService.start(this)
@@ -380,6 +382,10 @@ private fun ClientsTab(state: com.byd.smarthotspot.model.HotspotUiState) {
 
 @Composable
 private fun AdbSetupTab(state: com.byd.smarthotspot.model.HotspotUiState, context: android.content.Context) {
+    val scope = rememberCoroutineScope()
+    var portInput by remember(state.adbPort) { mutableStateOf(state.adbPort.toString()) }
+    var isBusy by remember { mutableStateOf(false) }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -388,42 +394,104 @@ private fun AdbSetupTab(state: com.byd.smarthotspot.model.HotspotUiState, contex
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("ตั้งค่ากุญแจ ADB Debugging", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Text("ตั้งค่า Local ADB (สำหรับ DiLink 3.0)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
         Text(
-            "1. เข้า Settings > System > About แล้วแตะ Build Number 7 ครั้ง
-" +
-                "2. เปิด USB / Wireless ADB Debugging
-" +
-                "3. หากรถไม่ได้ปลดล็อค ADB ยังใช้งานโหมดปกติผ่านทางลัดระบบได้",
+            "1. เปิด Developer Options และเปิด ADB over TCP/IP (ปกติพอร์ต 5555)\n" +
+                "2. กดปุ่ม 'เชื่อมต่อ Local ADB' ด้านล่างเพื่อให้หน้าต่าง Allow ADB debugging เด้งขึ้นบนจอ\n" +
+                "3. ติ๊ก Always allow แล้วกด OK (หากไม่มี ADB ยังใช้โหมดปกติได้)",
             color = Color(0xFFCBD5E1),
             fontSize = 13.sp,
             lineHeight = 20.sp
         )
+
+        OutlinedTextField(
+            value = portInput,
+            onValueChange = { portInput = it.filter { ch -> ch.isDigit() } },
+            label = { Text("พอร์ต ADB ในเครื่อง (127.0.0.1)") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
+        )
+
         Button(
+            enabled = !isBusy,
             onClick = {
-                val ok = AdbHotspotBridge.checkPrivilegedAccess()
-                HotspotStore.update {
-                    it.copy(
-                        isAdbConnected = ok,
-                        lastStatusMessage = if (ok) "เชื่อมต่อสิทธิ์ ADB สำเร็จ" else "ไม่พบสิทธิ์ ADB — ใช้โหมดปกติแทน"
-                    )
+                val port = portInput.toIntOrNull()?.coerceIn(1, 65535) ?: 5555
+                HotspotStore.update { it.copy(adbPort = port, adbLog = "กำลังเชื่อมต่อไปที่ 127.0.0.1:$port ...\n(รอกด Allow บนหน้าจอรถ)") }
+                HotspotStore.savePrefs(context)
+                isBusy = true
+                scope.launch {
+                    val (ok, msg) = withContext(Dispatchers.IO) {
+                        AdbHotspotBridge.connectLocalAdb(context, port)
+                    }
+                    HotspotStore.update {
+                        it.copy(
+                            isAdbConnected = ok,
+                            adbLog = msg,
+                            lastStatusMessage = if (ok) "เชื่อมต่อ ADB สำเร็จ" else "เชื่อมต่อ ADB ไม่สำเร็จ"
+                        )
+                    }
+                    isBusy = false
                 }
             },
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("ทดสอบการเชื่อมต่อ ADB")
+            Text(if (isBusy) "กำลังเชื่อมต่อ..." else "เชื่อมต่อ Local ADB (เด้งป๊อบอัพ Allow)")
         }
+
+        OutlinedButton(
+            enabled = !isBusy,
+            onClick = {
+                isBusy = true
+                HotspotStore.update { it.copy(adbLog = "กำลังอ่านข้อมูล DiLink 3.0 และ SoftAP ...") }
+                scope.launch {
+                    val diag = withContext(Dispatchers.IO) {
+                        AdbHotspotBridge.runDiagnostics(context)
+                    }
+                    HotspotStore.update {
+                        it.copy(
+                            isAdbConnected = AdbHotspotBridge.isConnected(),
+                            adbLog = diag
+                        )
+                    }
+                    isBusy = false
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("ตรวจสอบข้อมูล DiLink 3.0 / SoftAP")
+        }
+
         OutlinedButton(
             onClick = { AdbHotspotBridge.openDeveloperSettings(context) },
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("เปิดหน้า Developer Options")
         }
+
         OutlinedButton(
             onClick = { AdbHotspotBridge.openSystemHotspotSettings(context) },
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("เปิดหน้าตั้งค่า Hotspot ของระบบรถ (โหมดปกติ)")
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(BgDark)
+                .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(12.dp))
+                .padding(12.dp)
+        ) {
+            Text("สถานะ / ADB Log", color = CyanAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                state.adbLog,
+                color = Color(0xFFE2E8F0),
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                lineHeight = 16.sp
+            )
         }
     }
 }

@@ -83,42 +83,41 @@ class HotspotService : Service() {
     }
 
     private fun performToggleHotspot() {
-        val current = HotspotStore.state.value
-        val targetOn = !current.isHotspotOn
+        scope.launch {
+            val current = HotspotStore.state.value
+            val targetOn = !current.isHotspotOn
 
-        val passToUse = if (targetOn && current.shareMode == ShareMode.ONE_TIME) {
-            generateOneTimePassword()
-        } else {
-            current.activePassword
-        }
+            val passToUse = if (targetOn && current.shareMode == ShareMode.ONE_TIME) {
+                generateOneTimePassword()
+            } else {
+                current.activePassword
+            }
 
-        val usedPrivileged = AdbHotspotBridge.setHotspotEnabled(
-            context = this,
-            enable = targetOn,
-            band = current.band,
-            ssid = current.ssid,
-            password = passToUse
-        )
-
-        HotspotStore.update {
-            it.copy(
-                isAdbConnected = usedPrivileged,
-                isHotspotOn = if (usedPrivileged) targetOn else it.isHotspotOn,
-                oneTimePassword = if (targetOn && it.shareMode == ShareMode.ONE_TIME) passToUse else it.oneTimePassword,
-                remainingSeconds = it.autoOffMinutes * 60,
-                clients = if (!targetOn && usedPrivileged) emptyList() else it.clients,
-                lastStatusMessage = when {
-                    usedPrivileged && targetOn -> "เปิด Hotspot (${it.band}) สำเร็จ"
-                    usedPrivileged && !targetOn -> "ปิด Hotspot เรียบร้อย"
-                    else -> "โหมดปกติ: กรุณากดเปิด/ปิดที่หน้าตั้งค่าระบบรถ"
-                }
+            val (usedPrivileged, msg) = AdbHotspotBridge.setHotspotEnabled(
+                context = this@HotspotService,
+                enable = targetOn,
+                band = current.band,
+                ssid = current.ssid,
+                password = passToUse
             )
-        }
 
-        if (!usedPrivileged) {
-            AdbHotspotBridge.openSystemHotspotSettings(this)
+            HotspotStore.update {
+                it.copy(
+                    isAdbConnected = AdbHotspotBridge.isConnected(),
+                    isHotspotOn = if (usedPrivileged) targetOn else it.isHotspotOn,
+                    oneTimePassword = if (targetOn && it.shareMode == ShareMode.ONE_TIME) passToUse else it.oneTimePassword,
+                    remainingSeconds = it.autoOffMinutes * 60,
+                    clients = if (!targetOn && usedPrivileged) emptyList() else it.clients,
+                    lastStatusMessage = msg,
+                    adbLog = msg
+                )
+            }
+
+            if (!usedPrivileged) {
+                AdbHotspotBridge.openSystemHotspotSettings(this@HotspotService)
+            }
+            updateNotification()
         }
-        updateNotification()
     }
 
     private fun startMonitorLoop() {
@@ -133,7 +132,7 @@ class HotspotService : Service() {
                 tickCounter++
                 // Poll real ARP clients every 15s when ADB/privileged access exists
                 if (tickCounter % 15 == 0 && s.isAdbConnected) {
-                    val found = AdbHotspotBridge.getConnectedClients()
+                    val found = AdbHotspotBridge.getConnectedClients(this@HotspotService)
                     HotspotStore.update {
                         it.copy(
                             clients = found,

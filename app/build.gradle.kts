@@ -11,8 +11,8 @@ android {
         applicationId = "com.byd.smarthotspot"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "2.0.0"
     }
 
     buildTypes {
@@ -64,4 +64,7 @@ dependencies {
 
     // Real QR Code Generator
     implementation("com.google.zxing:core:3.5.3")
+
+    // Local ADB Client (triggers real Allow ADB Debugging RSA popup)
+    implementation("dev.mobile:dadb:1.2.5")
 }

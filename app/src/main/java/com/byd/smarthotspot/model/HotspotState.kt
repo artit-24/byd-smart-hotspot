@@ -33,6 +33,8 @@ data class HotspotUiState(
     val autoOffMinutes: Int = 10,
     val remainingSeconds: Int = 600,
     val isAdbConnected: Boolean = false,
+    val adbPort: Int = 5555,
+    val adbLog: String = "กดปุ่ม 'เชื่อมต่อ Local ADB' เพื่อเด้งหน้าต่างอนุญาตบนจอ DiLink 3.0",
     val floatingWidgetEnabled: Boolean = true,
     val backgroundServiceEnabled: Boolean = true,
     val clients: List<ConnectedClient> = emptyList(),
@@ -61,6 +63,7 @@ object HotspotStore {
         val ssid = prefs.getString("ssid", "BYD-ATTO3-WiFi") ?: "BYD-ATTO3-WiFi"
         val pass = prefs.getString("password", "BYD@2026Go") ?: "BYD@2026Go"
         val mins = prefs.getInt("auto_off_min", 10).coerceIn(1, 30)
+        val port = prefs.getInt("adb_port", 5555).coerceIn(1, 65535)
         val bandName = prefs.getString("band", WifiBand.BAND_5.name)
         val band = runCatching { WifiBand.valueOf(bandName ?: "") }.getOrDefault(WifiBand.BAND_5)
         val modeName = prefs.getString("mode", ShareMode.PERSISTENT.name)
@@ -74,6 +77,7 @@ object HotspotStore {
                 persistentPassword = pass,
                 autoOffMinutes = mins,
                 remainingSeconds = mins * 60,
+                adbPort = port,
                 band = band,
                 shareMode = mode,
                 floatingWidgetEnabled = widget,
@@ -88,6 +92,7 @@ object HotspotStore {
             .putString("ssid", s.ssid)
             .putString("password", s.persistentPassword)
             .putInt("auto_off_min", s.autoOffMinutes)
+            .putInt("adb_port", s.adbPort)
             .putString("band", s.band.name)
             .putString("mode", s.shareMode.name)
             .putBoolean("floating_widget", s.floatingWidgetEnabled)
