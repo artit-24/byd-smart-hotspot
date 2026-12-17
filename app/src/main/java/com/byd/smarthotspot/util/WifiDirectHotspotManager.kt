@@ -36,14 +36,10 @@ object WifiDirectHotspotManager {
 
     private fun buildDirectSsid(rawSsid: String): String {
         val cleaned = rawSsid.trim()
+            .replace(Regex("^DIRECT-[A-Za-z0-9]{2}-", RegexOption.IGNORE_CASE), "")
             .replace(Regex("[^A-Za-z0-9_\\-]"), "")
-            .ifEmpty { "BYD" }
-        val prefixed = if (cleaned.startsWith("DIRECT-", ignoreCase = true) && cleaned.length >= 10) {
-            cleaned
-        } else {
-            "DIRECT-BY-$cleaned"
-        }
-        return prefixed.take(32)
+            .ifEmpty { "EV-Hotspot" }
+        return "DIRECT-01-$cleaned".take(32)
     }
 
     private fun reasonLabel(reason: Int): String = when (reason) {
@@ -68,14 +64,13 @@ object WifiDirectHotspotManager {
                 onResult(
                     DirectGroupResult(
                         success = false,
-                        message = "อุปกรณ์นี้ไม่รองรับ Wi-Fi Direct",
+                        message = "Wi-Fi Direct not supported",
                         errorDetail = "WifiP2pManager or Channel is null"
                     )
                 )
                 return@post
             }
 
-            // Clear any stale P2P group first, then create a fresh group
             mgr.removeGroup(ch, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() {
                     mainHandler.postDelayed({
@@ -84,7 +79,6 @@ object WifiDirectHotspotManager {
                 }
 
                 override fun onFailure(reason: Int) {
-                    // Proceed even if no group existed previously
                     createGroupWithFallback(mgr, ch, desiredSsid, desiredPassword, band, onResult)
                 }
             })
@@ -126,7 +120,6 @@ object WifiDirectHotspotManager {
 
                     override fun onFailure(reason: Int) {
                         val firstErr = "custom createGroup failed: ${reasonLabel(reason)}"
-                        // Fallback to default system-managed P2P group if ROM rejects custom config/band
                         mainHandler.postDelayed({
                             createLegacyGroup(mgr, ch, firstErr, onResult)
                         }, 300L)
@@ -153,12 +146,7 @@ object WifiDirectHotspotManager {
             override fun onFailure(reason: Int) {
                 val err = reasonLabel(reason)
                 val fullErr = if (previousError.isNotBlank()) "$previousError | legacy: $err" else "legacy: $err"
-                val userMsg = when (reason) {
-                    WifiP2pManager.P2P_UNSUPPORTED -> "ระบบรถไม่รองรับ Wi-Fi Direct ($err)"
-                    WifiP2pManager.BUSY -> "Wi-Fi Direct กำลังเตรียมระบบ ลองกดเปิดอีกครั้ง ($err)"
-                    else -> "เปิด Wi-Fi Direct ไม่สำเร็จ ($err) — ตรวจสิทธิ์ Location/Wi-Fi"
-                }
-                onResult(DirectGroupResult(false, message = userMsg, errorDetail = fullErr))
+                onResult(DirectGroupResult(false, message = "Wi-Fi Direct error ($err)", errorDetail = fullErr))
             }
         })
     }
@@ -180,7 +168,7 @@ object WifiDirectHotspotManager {
                         networkName = group.networkName.orEmpty(),
                         passphrase = group.passphrase.orEmpty(),
                         ifaceName = iface,
-                        message = "เปิด Wi-Fi Direct สำเร็จ (${group.networkName})",
+                        message = "OK (${group.networkName})",
                         errorDetail = "OK ($note, iface=$iface)"
                     )
                 )
@@ -192,8 +180,8 @@ object WifiDirectHotspotManager {
                 onResult(
                     DirectGroupResult(
                         success = false,
-                        message = "สร้างกลุ่ม Wi-Fi Direct แล้วแต่รถยังไม่ส่งชื่อ/รหัสกลับมา (อาจติด Location/สิทธิ์)",
-                        errorDetail = "requestGroupInfo returned null after 10 attempts ($note)"
+                        message = "Group info timeout",
+                        errorDetail = "requestGroupInfo returned null ($note)"
                     )
                 )
             }

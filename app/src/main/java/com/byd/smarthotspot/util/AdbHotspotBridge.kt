@@ -2,11 +2,8 @@ package com.byd.smarthotspot.util
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
-import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.net.wifi.WifiManager
-import android.provider.Settings
 import com.byd.smarthotspot.model.ConnectedClient
 import com.byd.smarthotspot.model.HotspotStore
 import dadb.AdbKeyPair
@@ -28,6 +25,8 @@ object AdbHotspotBridge {
     private var cachedPort: Int = -1
     @Volatile
     private var cachedApkPath: String? = null
+
+    fun isConnected(): Boolean = cachedDadb != null
 
     fun disconnect() {
         val old: Dadb?
@@ -74,35 +73,33 @@ object AdbHotspotBridge {
 
     fun connectLocalAdb(
         context: Context,
-        port: Int = HotspotStore.state.value.adbPort,
-        onStep: ((String) -> Unit)? = null
+        port: Int = HotspotStore.state.value.adbPort
     ): Pair<Boolean, String> {
-        onStep?.invoke("[1/4] ปิดการเชื่อมต่อเดิม...")
         disconnect()
 
-        onStep?.invoke("[2/4] ตรวจสอบพอร์ต Local ADB ...")
         if (!isPortOpen("127.0.0.1", port, 1200)) {
-            return false to "ไม่พบพอร์ต Local ADB เปิดอยู่ในระบบรถ"
+            return false to "Local ADB port unavailable"
         }
 
-        onStep?.invoke("[3/4] เชื่อมต่อ Local ADB...\n(หากมีป๊อบอัพ Allow ให้กด OK บนจอรถ)")
         val executor = Executors.newSingleThreadExecutor()
         val future = executor.submit<Pair<Boolean, String>> {
             runCatching {
                 val keyPair = getOrCreateKeyPair(context)
                 val dadb = Dadb.create("127.0.0.1", port, keyPair)
-                onStep?.invoke("[4/4] ยืนยันสิทธิ์และตั้งค่าเริ่มต้น...")
-                val idRes = synchronized(adbLock) {
-                    val r = dadb.shell("id")
+                synchronized(adbLock) {
+                    dadb.shell("id")
                     cachedDadb = dadb
                     cachedPort = port
-                    r
                 }
 
+                // Automatically unlock background execution, autostart, battery whitelist, overlay & location
                 val pkg = context.packageName
                 runAdbShell(
                     context,
-                    "appops set $pkg SYSTEM_ALERT_WINDOW allow; " +
+                    "dumpsys deviceidle whitelist +$pkg; " +
+                        "cmd appops set $pkg RUN_IN_BACKGROUND allow; " +
+                        "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow; " +
+                        "appops set $pkg SYSTEM_ALERT_WINDOW allow; " +
                         "pm grant $pkg android.permission.ACCESS_FINE_LOCATION; " +
                         "pm grant $pkg android.permission.ACCESS_COARSE_LOCATION; " +
                         "settings put secure location_mode 3; " +
@@ -118,13 +115,9 @@ object AdbHotspotBridge {
                     )
                 }
 
-                true to buildString {
-                    appendLine("✅ เชื่อมต่อ Local ADB สำเร็จ")
-                    appendLine(idRes.output.trim())
-                    append("• เปิดสิทธิ์วิดเจ็ตลอย + Location + Wi-Fi Direct เรียบร้อย")
-                }.trim()
+                true to "ADB connected"
             }.getOrElse { e ->
-                false to "เชื่อมต่อ ADB ไม่สำเร็จ: ${e.javaClass.simpleName} - ${e.message ?: "โปรดกด Allow บนจอรถแล้วลองอีกครั้ง"}"
+                false to "ADB error: ${e.javaClass.simpleName}"
             }
         }
 
@@ -133,10 +126,10 @@ object AdbHotspotBridge {
         } catch (_: TimeoutException) {
             future.cancel(true)
             disconnect()
-            false to "หมดเวลารอตอบกลับ (10 วินาที) — กรุณากด Allow บนจอรถ แล้วลองกดเชื่อมต่อใหม่อีกครั้ง"
+            false to "ADB timeout"
         } catch (e: Exception) {
             disconnect()
-            false to "เชื่อมต่อ ADB ผิดพลาด: ${e.javaClass.simpleName} - ${e.message}"
+            false to "ADB error: ${e.javaClass.simpleName}"
         } finally {
             executor.shutdownNow()
         }
@@ -204,7 +197,7 @@ object AdbHotspotBridge {
     }
 
     fun prepareForWifiDirect(context: Context): Pair<Boolean, String> {
-        if (cachedDadb == null) return false to "ยังไม่ได้เชื่อม ADB"
+        if (cachedDadb == null) return false to "ADB not connected"
         val pkg = context.packageName
         return runAdbShell(
             context,
@@ -222,7 +215,7 @@ object AdbHotspotBridge {
         val action = if (enable) "enable" else "disable"
         val (cmdOk, _) = runAdbShell(context, "svc bluetooth $action")
         HotspotStore.update { it.copy(isBluetoothOn = if (cmdOk) enable else it.isBluetoothOn) }
-        return cmdOk to if (enable) "เปิดบลูทูธแล้ว" else "ปิดบลูทูธแล้ว"
+        return cmdOk to ""
     }
 
     fun toggleSystemWifi(context: Context, enable: Boolean): Pair<Boolean, String> {
@@ -231,7 +224,7 @@ object AdbHotspotBridge {
         val action = if (enable) "enable" else "disable"
         val (cmdOk, _) = runAdbShell(context, "svc wifi $action")
         HotspotStore.update { it.copy(isSystemWifiOn = if (cmdOk) enable else it.isSystemWifiOn) }
-        return cmdOk to if (enable) "เปิด Wi-Fi ของรถแล้ว" else "ปิด Wi-Fi ของรถแล้ว"
+        return cmdOk to ""
     }
 
     fun findP2pInterface(context: Context): String? {
@@ -250,7 +243,7 @@ object AdbHotspotBridge {
                 "svc data enable; settings put global tether_dun_required 0; settings put global tether_offload_disabled 1"
             )
         }
-        val apkPath = getApkPath(context) ?: return false to "ไม่พบพาธ APK"
+        val apkPath = getApkPath(context) ?: return false to "APK path not found"
         val action = if (enable) "tether" else "untether"
         val (cmdOk, out) = runAdbShell(
             context,
@@ -259,120 +252,50 @@ object AdbHotspotBridge {
         return (cmdOk && out.contains("OK")) to out
     }
 
-    fun isConnected(): Boolean = cachedDadb != null
-
-    fun runAdbShell(context: Context, command: String): Pair<Boolean, String> {
-        val port = HotspotStore.state.value.adbPort
-        val dadb = if (cachedDadb != null && cachedPort == port) {
-            cachedDadb!!
-        } else {
-            val (ok, msg) = connectLocalAdb(context, port)
-            if (!ok) return false to msg
-            cachedDadb ?: return false to msg
-        }
-
-        return synchronized(adbLock) {
-            runCatching {
-                val res = dadb.shell(command)
-                val out = (res.output + res.errorOutput).trim()
-                (res.exitCode == 0) to out.ifEmpty { "(ไม่มีข้อความตอบกลับ, exit=${res.exitCode})" }
-            }.getOrElse { e ->
-                cachedDadb = null
-                cachedPort = -1
-                Thread { runCatching { dadb.close() } }.start()
-                false to "รันคำสั่งไม่สำเร็จ: ${e.message}"
-            }
-        }
-    }
-
-    /**
-     * Full ip rule (no truncation!), p2p0 routing, Tethering/Upstream/DNS dumpsys, and dnsmasq/netd check.
-     */
-    fun runDiagnostics(context: Context): String {
-        val (ok, connMsg) = if (cachedDadb != null) true to "" else connectLocalAdb(context)
-        if (!ok) return connMsg
-
-        val (_, summaryOut) = runAdbShell(
-            context,
-            "echo \"ADB: \$(id)\"; " +
-                "echo \"data=\$(settings get global mobile_data) | wifi=\$(settings get global wifi_on) | bt=\$(settings get global bluetooth_on) | loc=\$(settings get secure location_mode) | dun=\$(settings get global tether_dun_required) | fwd=\$(cat /proc/sys/net/ipv4/ip_forward)\"; " +
-                "ping -c 1 -W 2 8.8.8.8 >/dev/null 2>&1 && echo \"ping=OK\" || echo \"ping=FAIL\""
-        )
-
-        val (_, netOut) = runAdbShell(
-            context,
-            "echo '--- FULL ip rule ---'; " +
-                "ip rule show; " +
-                "echo '--- p2p & wlan0 IP ---'; " +
-                "ip addr show | grep -A 3 -E 'p2p[0-9a-zA-Z_-]*|wlan0' | head -n 20; " +
-                "echo '--- Connected Neigh (43/49) ---'; " +
-                "ip neigh show | grep -E '192\\.168\\.(43|49)\\.'"
-        )
-
-        val (_, svcOut) = runAdbShell(
-            context,
-            "echo '--- Tethering / Upstream / DNS ---'; " +
-                "dumpsys connectivity | grep -i -E 'tether|p2p0|upstream|dns|nat|forwarding' | grep -v 'getForwardedStats' | head -n 25; " +
-                "echo '--- Processes (dnsmasq/netd/hostapd) ---'; " +
-                "ps -A | grep -i -E 'dnsmasq|netd|hostapd' | head -n 12; " +
-                "echo '--- NetDev (p2p/rmnet) ---'; " +
-                "grep -E 'p2p|rmnet_data0' /proc/net/dev"
-        )
-
-        val directNote = HotspotStore.state.value.lastDirectError.ifBlank { "none" }
-        return buildString {
-            appendLine("=== BYD Smart Hotspot v3.1.7 Diagnostics ===")
-            appendLine("DirectStatus: $directNote")
-            appendLine(summaryOut)
-            appendLine()
-            appendLine(netOut)
-            appendLine()
-            appendLine(svcOut)
-        }.trim()
-    }
-
     fun getConnectedClients(context: Context): List<ConnectedClient> {
-        if (cachedDadb == null) return emptyList()
-        val (ok, output) = runAdbShell(context, "ip neigh show")
-        if (!ok || output.isBlank()) return emptyList()
-
-        val clients = mutableListOf<ConnectedClient>()
-        output.lineSequence().forEach { line ->
-            if (line.contains("REACHABLE") || line.contains("STALE") || line.contains("DELAY")) {
-                val parts = line.trim().split(Regex("\\s+"))
-                val ip = parts.firstOrNull() ?: return@forEach
-                if (ip.startsWith("192.168.49.") || ip.startsWith("192.168.43.") || ip.startsWith("192.168.")) {
-                    val llIdx = parts.indexOf("lladdr")
-                    val mac = if (llIdx != -1 && llIdx + 1 < parts.size) parts[llIdx + 1] else "unknown"
-                    val customName = HotspotStore.getCustomDeviceName(mac)
-                    clients.add(
-                        ConnectedClient(
-                            macOrId = mac,
-                            ip = ip,
-                            deviceName = customName ?: "อุปกรณ์ #${clients.size + 1}"
+        val activeIface = HotspotStore.state.value.p2pInterface
+        val (ok, out) = runAdbShell(context, "ip neigh show")
+        if (!ok || out.isBlank()) return emptyList()
+        val list = mutableListOf<ConnectedClient>()
+        out.lineSequence().forEach { line ->
+            val parts = line.trim().split(Regex("\\s+"))
+            if (parts.size >= 5) {
+                val ip = parts[0]
+                val devIdx = parts.indexOf("dev")
+                val dev = if (devIdx >= 0 && devIdx + 1 < parts.size) parts[devIdx + 1] else ""
+                val isClientSubnet = ip.startsWith("192.168.49.") ||
+                    ip.startsWith("192.168.43.") ||
+                    (activeIface.isNotBlank() && dev == activeIface)
+                if (isClientSubnet && ip != "192.168.49.1" && ip != "192.168.43.1") {
+                    val state = parts.lastOrNull().orEmpty()
+                    if (state != "FAILED" && state != "INCOMPLETE") {
+                        val llIdx = parts.indexOf("lladdr")
+                        val mac = if (llIdx >= 0 && llIdx + 1 < parts.size) parts[llIdx + 1] else "unknown"
+                        val customName = HotspotStore.getCustomDeviceName(mac)
+                        val defaultName = "Device ${ip.substringAfterLast('.')}"
+                        list.add(
+                            ConnectedClient(
+                                macOrId = mac,
+                                ip = ip,
+                                deviceName = customName ?: defaultName
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
-        return clients
+        return list.distinctBy { it.ip }
     }
 
-    fun openSystemHotspotSettings(context: Context) {
-        val candidates = listOf(
-            Intent().apply {
-                component = ComponentName(
-                    "com.android.settings",
-                    "com.android.settings.TetherSettings"
-                )
-            },
-            Intent(Settings.ACTION_WIRELESS_SETTINGS),
-            Intent(Settings.ACTION_SETTINGS)
-        )
-        for (intent in candidates) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            val ok = runCatching { context.startActivity(intent) }.isSuccess
-            if (ok) return
+    fun runAdbShell(context: Context, command: String): Pair<Boolean, String> {
+        return synchronized(adbLock) {
+            val dadb = cachedDadb ?: return@synchronized (false to "ADB not connected")
+            runCatching {
+                val res = dadb.shell(command)
+                true to res.output.trim()
+            }.getOrElse { e ->
+                false to "ADB cmd error: ${e.message}"
+            }
         }
     }
 }

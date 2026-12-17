@@ -8,11 +8,10 @@ import kotlinx.coroutines.flow.update
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.random.Random
 
-enum class ShareMode {
-    PERSISTENT,
-    ONE_TIME
+enum class AppLanguage {
+    TH,
+    EN
 }
 
 enum class WifiBand(val label: String, val shortLabel: String) {
@@ -73,10 +72,9 @@ data class HotspotUiState(
     val isHotspotOn: Boolean = false,
     val isTogglingHotspot: Boolean = false,
     val band: WifiBand = WifiBand.BAND_5,
-    val shareMode: ShareMode = ShareMode.PERSISTENT,
-    val ssid: String = "BYD-ATTO3",
+    val language: AppLanguage = AppLanguage.TH,
+    val ssid: String = "EV-Hotspot",
     val persistentPassword: String = "12345678",
-    val oneTimePassword: String = generateOneTimePassword(),
     val liveDirectSsid: String = "",
     val liveDirectPassword: String = "",
     val p2pInterface: String = "",
@@ -87,35 +85,33 @@ data class HotspotUiState(
     val isAdbConnected: Boolean = false,
     val isAdbConnecting: Boolean = false,
     val adbPort: Int = 5555,
-    val adbLog: String = "กำลังเชื่อมต่อ Local ADB อัตโนมัติ...",
     val floatingWidgetEnabled: Boolean = true,
     val backgroundServiceEnabled: Boolean = true,
     val widgetX: Int = 36,
     val widgetY: Int = 140,
     val clients: List<ConnectedClient> = emptyList(),
     val customDeviceNames: Map<String, String> = emptyMap(),
-    val lastStatusMessage: String = "พร้อมใช้งาน"
+    val lastStatusMessage: String = ""
 ) {
-    val activePassword: String
-        get() = if (shareMode == ShareMode.ONE_TIME) oneTimePassword else persistentPassword
-
     val displaySsid: String
         get() = liveDirectSsid.ifBlank { ssid }
 
+    /**
+     * Clean name shown in the UI (hides the Android-required DIRECT-xx- prefix).
+     */
+    val cleanDisplaySsid: String
+        get() = displaySsid
+            .replace(Regex("^DIRECT-[A-Za-z0-9]{2}-", RegexOption.IGNORE_CASE), "")
+            .ifBlank { ssid }
+
     val displayPassword: String
-        get() = liveDirectPassword.ifBlank { activePassword }
+        get() = liveDirectPassword.ifBlank { persistentPassword }
 
     val isLiveBroadcasting: Boolean
         get() = isHotspotOn && liveDirectSsid.isNotBlank()
 
     val qrPayload: String
         get() = "WIFI:T:WPA;S:${displaySsid};P:${displayPassword};;"
-}
-
-fun generateOneTimePassword(): String {
-    val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-    val suffix = (1..6).map { chars[Random.nextInt(chars.length)] }.joinToString("")
-    return "BYD$suffix"
 }
 
 object HotspotStore {
@@ -134,14 +130,14 @@ object HotspotStore {
         loaded = true
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedSsid = prefs.getString("ssid", null)
-        val ssid = if (savedSsid.isNullOrBlank()) "BYD-ATTO3" else savedSsid
+        val ssid = if (savedSsid.isNullOrBlank()) "EV-Hotspot" else savedSsid
         val pass = prefs.getString("password", "12345678") ?: "12345678"
         val mins = prefs.getInt("auto_off_min", 10).coerceIn(1, 30)
         val port = prefs.getInt("adb_port", 5555).coerceIn(1, 65535)
         val bandName = prefs.getString("band", WifiBand.BAND_5.name)
         val band = runCatching { WifiBand.valueOf(bandName ?: "") }.getOrDefault(WifiBand.BAND_5)
-        val modeName = prefs.getString("mode", ShareMode.PERSISTENT.name)
-        val mode = runCatching { ShareMode.valueOf(modeName ?: "") }.getOrDefault(ShareMode.PERSISTENT)
+        val langName = prefs.getString("app_lang", AppLanguage.TH.name)
+        val lang = runCatching { AppLanguage.valueOf(langName ?: "") }.getOrDefault(AppLanguage.TH)
         val widget = prefs.getBoolean("floating_widget", true)
         val bg = prefs.getBoolean("bg_service", true)
         val wx = prefs.getInt("widget_x", 36)
@@ -163,7 +159,7 @@ object HotspotStore {
                 autoOffMinutes = mins,
                 adbPort = port,
                 band = band,
-                shareMode = mode,
+                language = lang,
                 floatingWidgetEnabled = widget,
                 backgroundServiceEnabled = bg,
                 widgetX = wx,
@@ -206,6 +202,27 @@ object HotspotStore {
         return _state.value.customDeviceNames[mac.trim().lowercase(Locale.US)]
     }
 
+    fun updateSsid(context: Context, rawName: String): String {
+        val clean = rawName.trim()
+            .replace(Regex("^DIRECT-[A-Za-z0-9]{2}-", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("[^A-Za-z0-9_\\-]"), "")
+            .take(22)
+        if (clean.isEmpty()) return _state.value.ssid
+        _state.update { it.copy(ssid = clean) }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString("ssid", clean)
+            .apply()
+        return clean
+    }
+
+    fun toggleLanguage(context: Context) {
+        val next = if (_state.value.language == AppLanguage.TH) AppLanguage.EN else AppLanguage.TH
+        _state.update { it.copy(language = next) }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString("app_lang", next.name)
+            .apply()
+    }
+
     fun renameDevice(context: Context, mac: String, newName: String) {
         val key = mac.trim().lowercase(Locale.US)
         val clean = newName.trim()
@@ -217,8 +234,7 @@ object HotspotStore {
             }
             s.copy(
                 customDeviceNames = updatedMap,
-                clients = updatedClients,
-                lastStatusMessage = "เปลี่ยนชื่ออุปกรณ์เป็น '$clean' แล้ว"
+                clients = updatedClients
             )
         }
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
@@ -233,8 +249,7 @@ object HotspotStore {
             val updatedClients = s.clients.filterNot { it.macOrId.equals(key, ignoreCase = true) }
             s.copy(
                 customDeviceNames = updatedMap,
-                clients = updatedClients,
-                lastStatusMessage = "ลบอุปกรณ์ออกจากรายการแล้ว"
+                clients = updatedClients
             )
         }
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
@@ -251,7 +266,7 @@ object HotspotStore {
             .putInt("auto_off_min", s.autoOffMinutes)
             .putInt("adb_port", s.adbPort)
             .putString("band", s.band.name)
-            .putString("mode", s.shareMode.name)
+            .putString("app_lang", s.language.name)
             .putBoolean("floating_widget", s.floatingWidgetEnabled)
             .putBoolean("bg_service", s.backgroundServiceEnabled)
             .putInt("widget_x", s.widgetX)
@@ -320,7 +335,6 @@ object HotspotStore {
                 usageTodayDate = todayIso
             )
         }
-        _state.update { it.copy(lastStatusMessage = "รีเซ็ตสถิติการใช้ข้อมูลเริ่มนับใหม่แล้ว") }
         saveUsagePrefs(context)
     }
 
