@@ -1246,7 +1246,7 @@ class FloatingWidgetService : Service() {
         btDevicesText.text = if (paired.isNotEmpty()) paired.joinToString("\n") else if (th) "ยังไม่มีอุปกรณ์ที่เชื่อมต่อ" else "No paired devices"
 
         // Wi-Fi sub-card
-        val wifiSsid = AdbHotspotBridge.getLocalWifiSsid(this)
+        val wifiSsid = s.connectedWifiSsid.ifBlank { AdbHotspotBridge.getLocalWifiSsid(this) }
         if (wifiSsid.isNotBlank()) {
             HotspotStore.saveLastWifiSsid(this, wifiSsid)
         }

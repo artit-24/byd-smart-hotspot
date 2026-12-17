@@ -172,7 +172,7 @@ class HotspotService : Service() {
         if (currentSsid.isNotBlank()) {
             HotspotStore.saveLastWifiSsid(this, currentSsid)
         }
-        HotspotStore.update { it.copy(isWifiTempDisconnected = true) }
+        HotspotStore.update { it.copy(isWifiTempDisconnected = true, connectedWifiSsid = "") }
         scope.launch {
             AdbHotspotBridge.disconnectSystemWifi(this@HotspotService)
             delay(500L)
@@ -181,7 +181,8 @@ class HotspotService : Service() {
                 it.copy(
                     isBluetoothOn = btOn,
                     isSystemWifiOn = wifiOn,
-                    isWifiTempDisconnected = wifiOn
+                    isWifiTempDisconnected = wifiOn,
+                    connectedWifiSsid = ""
                 )
             }
         }
@@ -191,18 +192,24 @@ class HotspotService : Service() {
         HotspotStore.update { it.copy(isWifiTempDisconnected = false) }
         scope.launch {
             AdbHotspotBridge.reconnectSystemWifi(this@HotspotService)
-            delay(1200L)
-            val (btOn, wifiOn) = AdbHotspotBridge.queryLocalRadioStates(this@HotspotService)
-            val curSsid = if (wifiOn) AdbHotspotBridge.getLocalWifiSsid(this@HotspotService) else ""
-            if (curSsid.isNotBlank()) {
-                HotspotStore.saveLastWifiSsid(this@HotspotService, curSsid)
-            }
-            HotspotStore.update {
-                it.copy(
-                    isBluetoothOn = btOn,
-                    isSystemWifiOn = wifiOn,
-                    isWifiTempDisconnected = false
-                )
+            // Poll up to 8 seconds so UI immediately updates ✓ once Wi-Fi finishes DHCP
+            for (attempt in 1..8) {
+                delay(1000L)
+                if (HotspotStore.state.value.isWifiTempDisconnected) break
+                val (btOn, wifiOn) = AdbHotspotBridge.queryLocalRadioStates(this@HotspotService)
+                val curSsid = if (wifiOn) AdbHotspotBridge.getLocalWifiSsid(this@HotspotService) else ""
+                if (curSsid.isNotBlank()) {
+                    HotspotStore.saveLastWifiSsid(this@HotspotService, curSsid)
+                    HotspotStore.update {
+                        it.copy(
+                            isBluetoothOn = btOn,
+                            isSystemWifiOn = wifiOn,
+                            isWifiTempDisconnected = false,
+                            connectedWifiSsid = curSsid
+                        )
+                    }
+                    break
+                }
             }
         }
     }
@@ -362,23 +369,28 @@ class HotspotService : Service() {
                 tickCounter++
                 val s = HotspotStore.state.value
 
-                if (tickCounter % 5 == 0) {
+                if (tickCounter % 3 == 0) {
                     val (btOn, wifiOn) = AdbHotspotBridge.queryLocalRadioStates(this@HotspotService)
                     val curSsid = if (wifiOn) AdbHotspotBridge.getLocalWifiSsid(this@HotspotService) else ""
                     if (curSsid.isNotBlank()) {
                         HotspotStore.saveLastWifiSsid(this@HotspotService, curSsid)
                         if (s.isWifiTempDisconnected) {
-                            // Keep Wi-Fi disconnected until user explicitly taps the Wi-Fi network again
                             AdbHotspotBridge.disconnectSystemWifi(this@HotspotService)
                         }
                     }
                     val stillTempDisc = if (!wifiOn) false else s.isWifiTempDisconnected
-                    if (btOn != s.isBluetoothOn || wifiOn != s.isSystemWifiOn || stillTempDisc != s.isWifiTempDisconnected) {
+                    val reportedSsid = if (stillTempDisc) "" else curSsid
+                    if (btOn != s.isBluetoothOn ||
+                        wifiOn != s.isSystemWifiOn ||
+                        stillTempDisc != s.isWifiTempDisconnected ||
+                        reportedSsid != s.connectedWifiSsid
+                    ) {
                         HotspotStore.update {
                             it.copy(
                                 isBluetoothOn = btOn,
                                 isSystemWifiOn = wifiOn,
-                                isWifiTempDisconnected = stillTempDisc
+                                isWifiTempDisconnected = stillTempDisc,
+                                connectedWifiSsid = reportedSsid
                             )
                         }
                     }
