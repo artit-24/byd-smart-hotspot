@@ -205,7 +205,9 @@ object HotspotStore {
     fun updateSsid(context: Context, rawName: String): String {
         val clean = rawName.trim()
             .replace(Regex("^DIRECT-[A-Za-z0-9]{2}-", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("[^A-Za-z0-9_\\-]"), "")
+            .replace(Regex("[^A-Za-z0-9_\\- ]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
             .take(22)
         if (clean.isEmpty()) return _state.value.ssid
         _state.update { it.copy(ssid = clean) }

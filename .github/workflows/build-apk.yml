@@ -24,15 +24,25 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Extract App Version
+        id: ver
+        run: |
+          VERSION=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Detected versionName: $VERSION"
+
       - name: Build Release APK (Fast UI)
         run: gradle assembleRelease --stacktrace
 
-      - name: Rename APK to BYD Smart Hotspot
-        run: cp app/build/outputs/apk/release/app-release.apk "app/build/outputs/apk/release/BYD Smart Hotspot.apk"
+      - name: Rename APK with Dynamic Version
+        run: |
+          APK_NAME="BYD Smart Hotspot v${{ steps.ver.outputs.version }}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "app/build/outputs/apk/release/${APK_NAME}"
+          echo "Built: ${APK_NAME}"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: BYD Smart Hotspot
-          path: app/build/outputs/apk/release/BYD Smart Hotspot.apk
+          name: BYD Smart Hotspot v${{ steps.ver.outputs.version }}
+          path: app/build/outputs/apk/release/BYD Smart Hotspot v${{ steps.ver.outputs.version }}.apk
           retention-days: 30

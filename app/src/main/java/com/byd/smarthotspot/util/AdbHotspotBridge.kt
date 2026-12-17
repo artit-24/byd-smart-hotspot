@@ -9,7 +9,9 @@ import com.byd.smarthotspot.model.HotspotStore
 import dadb.AdbKeyPair
 import dadb.Dadb
 import java.io.File
+import java.net.Inet4Address
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.Socket
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -103,13 +105,21 @@ object AdbHotspotBridge {
                     "dumpsys deviceidle whitelist +$pkg; " +
                         "cmd appops set $pkg RUN_IN_BACKGROUND allow; " +
                         "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow; " +
+                        "cmd appops set $pkg BOOT_COMPLETED allow 2>/dev/null; " +
+                        "cmd appops set $pkg AUTO_START allow 2>/dev/null; " +
                         "appops set $pkg SYSTEM_ALERT_WINDOW allow; " +
                         "pm grant $pkg android.permission.ACCESS_FINE_LOCATION; " +
                         "pm grant $pkg android.permission.ACCESS_COARSE_LOCATION; " +
                         "pm grant $pkg android.permission.ACCESS_BACKGROUND_LOCATION; " +
                         "settings put secure location_mode 3; " +
                         "settings put global tether_dun_required 0; " +
-                        "settings put global tether_offload_disabled 1"
+                        "settings put global tether_offload_disabled 1; " +
+                        "for ns in system global secure; do " +
+                        "for kv in $(settings list $ns 2>/dev/null | grep -i '$pkg'); do " +
+                        "k=${kv%%=*}; v=${kv#*=}; " +
+                        "nv=$(echo "$v" | sed -E 's/(^|[,;:])'$pkg'([,;:]|$)/\1/g; s/[,;:]{2,}/,/g; s/^[,;:]+|[,;:]+$//g'); " +
+                        "if [ "$nv" != "$v" ]; then settings put $ns "$k" "$nv" 2>/dev/null; fi; " +
+                        "done; done"
                 )
 
                 val (btOn, wifiOn) = queryLocalRadioStates(context)
@@ -231,6 +241,42 @@ object AdbHotspotBridge {
         val (cmdOk, _) = runAdbShell(context, "svc wifi $action")
         HotspotStore.update { it.copy(isSystemWifiOn = if (cmdOk) enable else it.isSystemWifiOn) }
         return cmdOk to ""
+    }
+
+    fun disconnectSystemWifi(context: Context): Pair<Boolean, String> {
+        val localOk = runCatching {
+            @Suppress("DEPRECATION")
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            @Suppress("DEPRECATION")
+            wm?.disconnect() == true
+        }.getOrDefault(false)
+        if (cachedDadb != null) {
+            runAdbShell(context, "wpa_cli -i wlan0 disconnect 2>/dev/null; cmd wifi disconnect 2>/dev/null")
+        }
+        return localOk to ""
+    }
+
+    fun getLocalIpAddresses(): Pair<String, String> {
+        var p2pIp = ""
+        var wlanIp = ""
+        runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
+            while (ifaces.hasMoreElements()) {
+                val nif = ifaces.nextElement()
+                if (!nif.isUp || nif.isLoopback) continue
+                val name = nif.name.orEmpty()
+                val addrs = nif.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val ip = addr.hostAddress.orEmpty()
+                        if (name.startsWith("p2p") && p2pIp.isEmpty()) p2pIp = ip
+                        if (name == "wlan0" && wlanIp.isEmpty()) wlanIp = ip
+                    }
+                }
+            }
+        }
+        return p2pIp to wlanIp
     }
 
     fun findP2pInterface(context: Context): String? {

@@ -87,6 +87,7 @@ class FloatingWidgetService : Service() {
     private lateinit var wifiSwitchBtn: TextView
     private lateinit var wifiSavedTitle: TextView
     private lateinit var wifiNetworkName: TextView
+    private lateinit var wifiDisconnectBtn: TextView
 
     // Hotspot card views
     private lateinit var hsTitleText: TextView
@@ -123,6 +124,8 @@ class FloatingWidgetService : Service() {
     private lateinit var clientsHeaderLabel: TextView
     private lateinit var clientsContainer: LinearLayout
     private lateinit var disconnectAllBtn: TextView
+    private lateinit var atvIpTitleText: TextView
+    private lateinit var atvIpValueText: TextView
     private lateinit var bandChip: TextView
 
     companion object {
@@ -576,6 +579,17 @@ class FloatingWidgetService : Service() {
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
         card.addView(wifiNetworkName)
+
+        wifiDisconnectBtn = makeChipButton("ตัดการเชื่อมต่อชั่วคราว", "#3B1522", "#F43F5E", "#FDA4AF", 12.5f) {
+            HotspotService.disconnectSystemWifi(this@FloatingWidgetService)
+        }.apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        card.addView(wifiDisconnectBtn)
         return card
     }
 
@@ -858,7 +872,31 @@ class FloatingWidgetService : Service() {
         }
         hsPageClients.addView(disconnectAllBtn)
 
-
+        val atvIpBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = pillDrawable("#111D30", "#2A446B", 1, 12)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        }
+        atvIpTitleText = TextView(this).apply {
+            text = "IP สำหรับเชื่อมต่อ ATV Tools"
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#93C5FD"))
+        }
+        atvIpValueText = TextView(this).apply {
+            text = "192.168.49.1:5555"
+            textSize = 12.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#67E8F9"))
+            setPadding(0, dp(3), 0, 0)
+        }
+        atvIpBox.addView(atvIpTitleText)
+        atvIpBox.addView(atvIpValueText)
+        hsPageClients.addView(atvIpBox)
 
         card.addView(hsPageQr)
         card.addView(hsPageStats)
@@ -976,7 +1014,7 @@ class FloatingWidgetService : Service() {
         val currentClean = HotspotStore.state.value.cleanDisplaySsid
         showTextInputOverlay(
             title = if (th) "เปลี่ยนชื่อ Wi-Fi ฮอตสปอต" else "Rename Hotspot Wi-Fi",
-            subtitle = if (th) "ใช้ตัวอักษรอังกฤษ ตัวเลข - หรือ _ (สูงสุด 22 ตัว)" else "English letters, numbers, - or _ (max 22 chars)",
+            subtitle = if (th) "ใช้ตัวอักษรอังกฤษ ตัวเลข เว้นวรรค - หรือ _ (สูงสุด 22 ตัว)" else "English letters, numbers, space, - or _ (max 22 chars)",
             initialText = currentClean,
             hintText = if (th) "เช่น Artit-EV" else "e.g. Artit-EV",
             saveLabel = if (th) "บันทึกชื่อ" else "Save",
@@ -1218,6 +1256,8 @@ class FloatingWidgetService : Service() {
             s.isSystemWifiOn -> if (th) "เปิด Wi-Fi แล้ว (พร้อมใช้งาน)" else "Wi-Fi ON (Ready)"
             else -> if (th) "ปิด Wi-Fi อยู่" else "Wi-Fi is OFF"
         }
+        wifiDisconnectBtn.text = if (th) "ตัดการเชื่อมต่อชั่วคราว" else "Disconnect Temporarily"
+        wifiDisconnectBtn.visibility = if (s.isSystemWifiOn && wifiSsid.isNotBlank()) View.VISIBLE else View.GONE
 
         // Hotspot sub-card
         hsStatusSub.text = when {
@@ -1253,6 +1293,17 @@ class FloatingWidgetService : Service() {
             if (th) "เชื่อมต่ออยู่ ${s.clients.size} เครื่อง" else "${s.clients.size} device(s) connected"
         }
         renderFloatingClients(s.clients)
+
+        atvIpTitleText.text = if (th) "IP สำหรับเชื่อมต่อ ATV Tools" else "IP Address (ATV Tools)"
+        val (p2pIp, wlanIp) = AdbHotspotBridge.getLocalIpAddresses()
+        val adbPort = s.adbPort
+        val hsIpDisplay = if (p2pIp.isNotBlank()) "$p2pIp:$adbPort" else if (s.isHotspotOn) "192.168.49.1:$adbPort" else (if (th) "ยังไม่เปิดฮอตสปอต" else "Hotspot OFF")
+        atvIpValueText.text = buildString {
+            append(if (th) "ฮอตสปอต: $hsIpDisplay" else "Hotspot: $hsIpDisplay")
+            if (wlanIp.isNotBlank()) {
+                append("\nWi-Fi: $wlanIp:$adbPort")
+            }
+        }
 
         bandChip.text = if (th) "คลื่นสัญญาณ: ${s.band.label}" else "Band: ${s.band.label}"
 

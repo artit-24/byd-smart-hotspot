@@ -46,6 +46,7 @@ class HotspotService : Service() {
         const val ACTION_RESTART_HOTSPOT = "com.byd.smarthotspot.RESTART_HOTSPOT"
         const val ACTION_TOGGLE_BT = "com.byd.smarthotspot.TOGGLE_BT"
         const val ACTION_TOGGLE_WIFI = "com.byd.smarthotspot.TOGGLE_WIFI"
+        const val ACTION_DISCONNECT_WIFI = "com.byd.smarthotspot.DISCONNECT_WIFI"
         const val ACTION_RESET_USAGE = "com.byd.smarthotspot.RESET_USAGE"
         const val ACTION_DISCONNECT_CLIENTS = "com.byd.smarthotspot.DISCONNECT_CLIENTS"
         const val ACTION_STOP_SERVICE = "com.byd.smarthotspot.STOP_SERVICE"
@@ -66,6 +67,7 @@ class HotspotService : Service() {
         fun restartHotspot(context: Context) = sendAction(context, ACTION_RESTART_HOTSPOT)
         fun toggleBluetooth(context: Context) = sendAction(context, ACTION_TOGGLE_BT)
         fun toggleSystemWifi(context: Context) = sendAction(context, ACTION_TOGGLE_WIFI)
+        fun disconnectSystemWifi(context: Context) = sendAction(context, ACTION_DISCONNECT_WIFI)
         fun resetUsage(context: Context) = sendAction(context, ACTION_RESET_USAGE)
         fun disconnectClients(context: Context) = sendAction(context, ACTION_DISCONNECT_CLIENTS)
 
@@ -89,6 +91,7 @@ class HotspotService : Service() {
             ACTION_RESTART_HOTSPOT -> performRestartHotspot()
             ACTION_TOGGLE_BT -> performToggleBluetooth()
             ACTION_TOGGLE_WIFI -> performToggleWifi()
+            ACTION_DISCONNECT_WIFI -> performDisconnectWifi()
             ACTION_DISCONNECT_CLIENTS -> performDisconnectClients()
             ACTION_RESET_USAGE -> {
                 lastRxBytes = -1L
@@ -158,6 +161,15 @@ class HotspotService : Service() {
         HotspotStore.update { it.copy(isBluetoothOn = target) }
         scope.launch {
             AdbHotspotBridge.toggleBluetooth(this@HotspotService, target)
+        }
+    }
+
+    private fun performDisconnectWifi() {
+        scope.launch {
+            AdbHotspotBridge.disconnectSystemWifi(this@HotspotService)
+            delay(400L)
+            val (btOn, wifiOn) = AdbHotspotBridge.queryLocalRadioStates(this@HotspotService)
+            HotspotStore.update { it.copy(isBluetoothOn = btOn, isSystemWifiOn = wifiOn) }
         }
     }
 

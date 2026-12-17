@@ -37,7 +37,9 @@ object WifiDirectHotspotManager {
     private fun buildDirectSsid(rawSsid: String): String {
         val cleaned = rawSsid.trim()
             .replace(Regex("^DIRECT-[A-Za-z0-9]{2}-", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("[^A-Za-z0-9_\\-]"), "")
+            .replace(Regex("[^A-Za-z0-9_\\- ]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
             .ifEmpty { "EV-Hotspot" }
         return "DIRECT-01-$cleaned".take(32)
     }
