@@ -12,18 +12,23 @@ import dadb.Dadb
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 object AdbHotspotBridge {
 
+    @Volatile
     private var cachedDadb: Dadb? = null
+    @Volatile
     private var cachedPort: Int = -1
-    private val adbLock = Any()
 
     fun disconnect() {
-        synchronized(adbLock) {
-            runCatching { cachedDadb?.close() }
-            cachedDadb = null
-            cachedPort = -1
+        val old = cachedDadb
+        cachedDadb = null
+        cachedPort = -1
+        if (old != null) {
+            Thread { runCatching { old.close() } }.start()
         }
     }
 
@@ -45,34 +50,51 @@ object AdbHotspotBridge {
         }.getOrDefault(false)
     }
 
-    fun connectLocalAdb(context: Context, port: Int = HotspotStore.state.value.adbPort): Pair<Boolean, String> {
-        // Close any stale/half-open socket first so adbd doesn't hang waiting on the old session
+    fun connectLocalAdb(
+        context: Context,
+        port: Int = HotspotStore.state.value.adbPort,
+        onStep: ((String) -> Unit)? = null
+    ): Pair<Boolean, String> {
+        onStep?.invoke("[1/4] ปิดการเชื่อมต่อเดิม (ถ้ามี)...")
         disconnect()
 
-        if (!isPortOpen("127.0.0.1", port)) {
+        onStep?.invoke("[2/4] ตรวจสอบพอร์ต 127.0.0.1:$port ...")
+        if (!isPortOpen("127.0.0.1", port, 1500)) {
             return false to "ไม่พบพอร์ต ADB เปิดอยู่ที่ 127.0.0.1:$port"
         }
 
-        return synchronized(adbLock) {
+        onStep?.invoke("[3/4] สร้าง/อ่านกุญแจ RSA และเชื่อมต่อ ADB...\n(หากมีป๊อบอัพ Allow ให้กด OK บนจอรถ)")
+        val executor = Executors.newSingleThreadExecutor()
+        val future = executor.submit<Pair<Boolean, String>> {
             runCatching {
                 val keyPair = getOrCreateKeyPair(context)
                 val dadb = Dadb.create("127.0.0.1", port, keyPair)
+                onStep?.invoke("[4/4] ยืนยันสิทธิ์ด้วยคำสั่ง id ...")
                 val idRes = dadb.shell("id")
                 cachedDadb = dadb
                 cachedPort = port
 
-                // Auto-grant floating widget overlay permission via ADB
                 runCatching {
                     dadb.shell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")
                 }
 
                 true to "เชื่อมต่อ Local ADB สำเร็จ!\n${idRes.output.trim()}\n(เปิดสิทธิ์วิดเจ็ตลอยให้อัตโนมัติแล้ว)"
             }.getOrElse { e ->
-                runCatching { cachedDadb?.close() }
-                cachedDadb = null
-                cachedPort = -1
                 false to "เชื่อมต่อ ADB ไม่สำเร็จ: ${e.javaClass.simpleName} - ${e.message ?: "โปรดกด Allow บนจอรถแล้วลองอีกครั้ง"}"
             }
+        }
+
+        return try {
+            future.get(10, TimeUnit.SECONDS)
+        } catch (_: TimeoutException) {
+            future.cancel(true)
+            disconnect()
+            false to "หมดเวลารอตอบกลับ (10 วินาที) — กรุณากด Allow บนจอรถ แล้วลองกดเชื่อมต่อใหม่อีกครั้ง"
+        } catch (e: Exception) {
+            disconnect()
+            false to "เชื่อมต่อ ADB ผิดพลาด: ${e.javaClass.simpleName} - ${e.message}"
+        } finally {
+            executor.shutdownNow()
         }
     }
 

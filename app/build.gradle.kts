@@ -11,8 +11,8 @@ android {
         applicationId = "com.byd.smarthotspot"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "3.1.2"
+        versionCode = 7
+        versionName = "3.1.3"
     }
 
     signingConfigs {
