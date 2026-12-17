@@ -47,7 +47,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
-import com.byd.smarthotspot.model.HotspotMode
 import com.byd.smarthotspot.model.HotspotStore
 import com.byd.smarthotspot.model.HotspotUiState
 import com.byd.smarthotspot.model.ShareMode
@@ -69,7 +68,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-// Luxury Obsidian-Sapphire + Champagne-Gold + Electric-Cyan Palette (cached brushes for zero-lag rendering)
+// Luxury Obsidian-Sapphire + Champagne-Gold + Electric-Cyan Palette (cached brushes)
 private val BgObsidian = Color(0xFF050914)
 private val BgSapphire = Color(0xFF0A1224)
 private val CardGlass = Color(0xFF0E172B)
@@ -184,7 +183,7 @@ class MainActivity : ComponentActivity() {
                     isAdbConnected = ok,
                     isAdbConnecting = false,
                     adbLog = msg,
-                    lastStatusMessage = if (ok) "พร้อมใช้งาน (ADB เชื่อมต่อแล้ว)" else "โหมดมาตรฐาน"
+                    lastStatusMessage = if (ok) "พร้อมใช้งาน (ADB เชื่อมต่อแล้ว)" else "พร้อมใช้งาน"
                 )
             }
             if (HotspotStore.state.value.floatingWidgetEnabled && Settings.canDrawOverlays(this@MainActivity)) {
@@ -293,8 +292,8 @@ fun BydHotspotApp() {
                         Text(
                             when {
                                 state.isAdbConnecting -> "กำลังเชื่อมต่อ ADB อัตโนมัติ..."
-                                state.isAdbConnected -> "ADB Connected • ${state.hotspotMode.label}"
-                                else -> "โหมดมาตรฐาน • ${state.hotspotMode.label}"
+                                state.isAdbConnected -> "ADB Connected • Wi-Fi Direct"
+                                else -> "Wi-Fi Direct"
                             },
                             fontSize = 11.sp,
                             color = Color(0xFF94A3B8)
@@ -343,9 +342,6 @@ fun BydHotspotApp() {
     }
 }
 
-/**
- * Isolated 1-second countdown chip so timer ticks never recompose the parent screen.
- */
 @Composable
 private fun CountdownStatChip(modifier: Modifier = Modifier) {
     val telemetry by HotspotStore.telemetry.collectAsState()
@@ -354,9 +350,6 @@ private fun CountdownStatChip(modifier: Modifier = Modifier) {
     MiniStatChip("ตัดใน", String.format("%02d:%02d", mm, ss), GoldSoft, modifier)
 }
 
-/**
- * Isolated live telemetry card so 2-second speed updates never recompose the rest of Dashboard.
- */
 @Composable
 private fun DataTelemetryCard() {
     val context = LocalContext.current
@@ -433,7 +426,7 @@ private fun DataTelemetryCard() {
 @Composable
 private fun DashboardTab(state: HotspotUiState) {
     val context = LocalContext.current
-    val qrBitmap = remember(state.qrPayload) { QrCodeHelper.generateBitmap(state.qrPayload, 440) }
+    val qrBitmap = remember(state.qrPayload) { QrCodeHelper.generateBitmap(state.qrPayload, 300) }
     var showPass by remember { mutableStateOf(true) }
 
     Row(
@@ -451,7 +444,6 @@ private fun DashboardTab(state: HotspotUiState) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top Power + Status Hero
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -486,12 +478,7 @@ private fun DashboardTab(state: HotspotUiState) {
                                 modifier = Modifier.size(28.dp)
                             )
                             Spacer(Modifier.height(4.dp))
-                            Text(
-                                "กำลังทำงาน",
-                                color = BgObsidian,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 10.sp
-                            )
+                            Text("กำลังทำงาน", color = BgObsidian, fontWeight = FontWeight.ExtraBold, fontSize = 10.sp)
                         } else {
                             Icon(
                                 Icons.Default.PowerSettingsNew,
@@ -532,7 +519,7 @@ private fun DashboardTab(state: HotspotUiState) {
                                 .border(0.8.dp, CyanElectric.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
                                 .padding(horizontal = 7.dp, vertical = 2.dp)
                         ) {
-                            Text(state.hotspotMode.label, color = CyanElectric, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text("Wi-Fi Direct", color = CyanElectric, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                     Text(
@@ -550,10 +537,8 @@ private fun DashboardTab(state: HotspotUiState) {
                 }
             }
 
-            // Isolated Live Data Telemetry Card
             DataTelemetryCard()
 
-            // Band & Share Mode Controls
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 WifiBand.entries.forEach { band ->
                     val selected = state.band == band
@@ -608,7 +593,7 @@ private fun DashboardTab(state: HotspotUiState) {
             }
         }
 
-        // RIGHT COLUMN: Luxury QR Code Showcase with clear live broadcast status
+        // RIGHT COLUMN: Luxury QR Code Showcase
         Column(
             modifier = Modifier
                 .weight(0.88f)
@@ -642,11 +627,7 @@ private fun DashboardTab(state: HotspotUiState) {
                         .padding(horizontal = 8.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        if (state.isLiveBroadcasting) {
-                            "พร้อมสแกน • กำลังปล่อยสัญญาณจริง"
-                        } else {
-                            "กรุณากดปุ่มเปิดด้านซ้ายก่อนสแกน"
-                        },
+                        if (state.isLiveBroadcasting) "พร้อมสแกน • กำลังปล่อยสัญญาณจริง" else "กรุณากดปุ่มเปิดด้านซ้ายก่อนสแกน",
                         color = if (state.isLiveBroadcasting) EmeraldGlow else GoldSoft,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
@@ -775,7 +756,7 @@ private fun SettingsTab(state: HotspotUiState) {
         modifier = Modifier.fillMaxSize(),
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // LEFT: Hotspot Mode + Custom SSID/Pass + Auto-Off
+        // LEFT: Wi-Fi Direct Name/Pass + Auto-Off (Standard AP option removed)
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -787,33 +768,7 @@ private fun SettingsTab(state: HotspotUiState) {
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("เครือข่าย Wi-Fi Hotspot", color = GoldSoft, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                HotspotMode.entries.forEach { mode ->
-                    val selected = state.hotspotMode == mode
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) GoldLuxury.copy(alpha = 0.2f) else BgObsidian.copy(alpha = 0.55f))
-                            .border(1.2.dp, if (selected) GoldLuxury else BorderSubtle, RoundedCornerShape(12.dp))
-                            .clickable {
-                                HotspotStore.update { it.copy(hotspotMode = mode) }
-                                HotspotStore.savePrefs(context)
-                            }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            mode.label,
-                            color = if (selected) GoldSoft else Color(0xFFCBD5E1),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.5.sp
-                        )
-                    }
-                }
-            }
+            Text("ตั้งค่าเครือข่าย Wi-Fi Direct", color = GoldSoft, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
 
             OutlinedTextField(
                 value = ssidInput,
@@ -861,11 +816,7 @@ private fun SettingsTab(state: HotspotUiState) {
                         }
                         HotspotStore.updateTelemetry { it.copy(remainingSeconds = mins * 60) }
                         HotspotStore.savePrefs(context)
-                        configNotice = if (state.hotspotMode == HotspotMode.WIFI_DIRECT) {
-                            "บันทึกชื่อ '$cleanSsid' และรหัสผ่านแล้ว ✅ (กดเปิด Wi-Fi Direct เพื่อเริ่มใช้ชื่อใหม่)"
-                        } else {
-                            "บันทึกแล้ว ✅ — โหมด Hotspot ปกติ กรุณากด 'ตั้งค่ารถ' เพื่อตั้งชื่อ/รหัสในระบบรถให้ตรงกัน"
-                        }
+                        configNotice = "บันทึกชื่อ '$cleanSsid' และรหัสผ่านแล้ว ✅ (กดเปิด Wi-Fi Direct เพื่อเริ่มใช้ชื่อใหม่)"
                     },
                     modifier = Modifier.weight(1f)
                 ) {
@@ -898,14 +849,14 @@ private fun SettingsTab(state: HotspotUiState) {
 
             Spacer(Modifier.weight(1f))
             Text(
-                "BYD Smart Hotspot v3.1.4 • Created by P.ARTIT",
+                "BYD Smart Hotspot v3.1.5 • Created by P.ARTIT",
                 color = GoldLuxury.copy(alpha = 0.75f),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold
             )
         }
 
-        // RIGHT: Clean ADB & Background Controls
+        // RIGHT: Clean ADB & Background Controls (TrafficMonitor button removed)
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -945,42 +896,6 @@ private fun SettingsTab(state: HotspotUiState) {
             ) {
                 Text(
                     if (busy || state.isAdbConnecting) "กำลังเชื่อมต่อ Local ADB..." else "เชื่อมต่อ Local ADB ใหม่",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            Button(
-                enabled = !busy,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (state.isTrafficMonitorDisabled) Color(0xFF334155) else EmeraldGlow,
-                    contentColor = if (state.isTrafficMonitorDisabled) Color.White else BgObsidian
-                ),
-                onClick = {
-                    val targetUnlock = !state.isTrafficMonitorDisabled
-                    busy = true
-                    exportNotice = if (targetUnlock) {
-                        "กำลังปิด BYD TrafficMonitor..."
-                    } else {
-                        "กำลังเปิดคืน BYD TrafficMonitor..."
-                    }
-                    scope.launch {
-                        val (_, msg) = withContext(Dispatchers.IO) {
-                            AdbHotspotBridge.setTrafficMonitorUnlocked(context, targetUnlock)
-                        }
-                        HotspotStore.update { it.copy(adbLog = msg) }
-                        exportNotice = msg.lineSequence().firstOrNull().orEmpty()
-                        busy = false
-                    }
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    if (state.isTrafficMonitorDisabled) {
-                        "เปิดคืน BYD TrafficMonitor (ค่าเดิม)"
-                    } else {
-                        "ปลดล็อกเน็ตซิม (ปิด BYD TrafficMonitor)"
-                    },
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )

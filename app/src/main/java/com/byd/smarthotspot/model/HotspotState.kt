@@ -15,11 +15,6 @@ enum class ShareMode {
     ONE_TIME
 }
 
-enum class HotspotMode(val label: String) {
-    WIFI_DIRECT("Wi-Fi Direct"),
-    STANDARD_AP("Hotspot ปกติ")
-}
-
 enum class WifiBand(val label: String, val shortLabel: String) {
     BAND_2_4("2.4 GHz", "2.4G"),
     BAND_5("5 GHz", "5G")
@@ -33,6 +28,15 @@ data class ConnectedClient(
 
 fun todayDisplayDate(): String = SimpleDateFormat("dd/MM/yyyy", Locale.US).format(Date())
 fun todayIsoDate(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+fun daysSince(startDateStr: String): Int {
+    return runCatching {
+        val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.US)
+        val start = sdf.parse(startDateStr) ?: return 1
+        val diffDays = ((System.currentTimeMillis() - start.time) / 86_400_000L).toInt()
+        (diffDays + 1).coerceAtLeast(1)
+    }.getOrDefault(1)
+}
 
 fun formatBytes(bytes: Long): String {
     val b = bytes.coerceAtLeast(0L)
@@ -61,6 +65,8 @@ data class HotspotTelemetryState(
     val remainingSeconds: Int = 600,
     val downloadBytesPerSec: Long = 0L,
     val uploadBytesPerSec: Long = 0L,
+    val usageDownloadTotalBytes: Long = 0L,
+    val usageUploadTotalBytes: Long = 0L,
     val usageTodayBytes: Long = 0L,
     val usageTotalBytes: Long = 0L,
     val usageStartDate: String = todayDisplayDate(),
@@ -68,12 +74,11 @@ data class HotspotTelemetryState(
 )
 
 /**
- * Low-frequency UI & configuration state.
+ * Low-frequency UI & configuration state (Wi-Fi Direct focused).
  */
 data class HotspotUiState(
     val isHotspotOn: Boolean = false,
     val isTogglingHotspot: Boolean = false,
-    val hotspotMode: HotspotMode = HotspotMode.WIFI_DIRECT,
     val band: WifiBand = WifiBand.BAND_5,
     val shareMode: ShareMode = ShareMode.PERSISTENT,
     val ssid: String = "BYD-ATTO3",
@@ -85,7 +90,6 @@ data class HotspotUiState(
     val lastDirectError: String = "",
     val isBluetoothOn: Boolean = false,
     val isSystemWifiOn: Boolean = false,
-    val isTrafficMonitorDisabled: Boolean = false,
     val autoOffMinutes: Int = 10,
     val isAdbConnected: Boolean = false,
     val isAdbConnecting: Boolean = false,
@@ -102,21 +106,13 @@ data class HotspotUiState(
         get() = if (shareMode == ShareMode.ONE_TIME) oneTimePassword else persistentPassword
 
     val displaySsid: String
-        get() = if (hotspotMode == HotspotMode.WIFI_DIRECT && liveDirectSsid.isNotBlank()) {
-            liveDirectSsid
-        } else {
-            ssid
-        }
+        get() = liveDirectSsid.ifBlank { ssid }
 
     val displayPassword: String
-        get() = if (hotspotMode == HotspotMode.WIFI_DIRECT && liveDirectPassword.isNotBlank()) {
-            liveDirectPassword
-        } else {
-            activePassword
-        }
+        get() = liveDirectPassword.ifBlank { activePassword }
 
     val isLiveBroadcasting: Boolean
-        get() = isHotspotOn && (hotspotMode == HotspotMode.STANDARD_AP || liveDirectSsid.isNotBlank())
+        get() = isHotspotOn && liveDirectSsid.isNotBlank()
 
     val qrPayload: String
         get() = "WIFI:T:WPA;S:${displaySsid};P:${displayPassword};;"
@@ -152,8 +148,6 @@ object HotspotStore {
         val band = runCatching { WifiBand.valueOf(bandName ?: "") }.getOrDefault(WifiBand.BAND_5)
         val modeName = prefs.getString("mode", ShareMode.PERSISTENT.name)
         val mode = runCatching { ShareMode.valueOf(modeName ?: "") }.getOrDefault(ShareMode.PERSISTENT)
-        val hModeName = prefs.getString("hotspot_mode", HotspotMode.WIFI_DIRECT.name)
-        val hMode = runCatching { HotspotMode.valueOf(hModeName ?: "") }.getOrDefault(HotspotMode.WIFI_DIRECT)
         val widget = prefs.getBoolean("floating_widget", true)
         val bg = prefs.getBoolean("bg_service", true)
         val wx = prefs.getInt("widget_x", 36)
@@ -163,6 +157,8 @@ object HotspotStore {
         val savedTodayDate = prefs.getString("usage_today_date", todayIso) ?: todayIso
         val savedTodayBytes = if (savedTodayDate == todayIso) prefs.getLong("usage_today_bytes", 0L) else 0L
         val savedTotalBytes = prefs.getLong("usage_total_bytes", 0L)
+        val savedDownTotal = prefs.getLong("usage_down_total_bytes", 0L)
+        val savedUpTotal = prefs.getLong("usage_up_total_bytes", 0L)
         val savedStartDate = prefs.getString("usage_start_date", null)?.takeIf { it.isNotBlank() } ?: todayDisplayDate()
 
         _state.update {
@@ -173,7 +169,6 @@ object HotspotStore {
                 adbPort = port,
                 band = band,
                 shareMode = mode,
-                hotspotMode = hMode,
                 floatingWidgetEnabled = widget,
                 backgroundServiceEnabled = bg,
                 widgetX = wx,
@@ -183,6 +178,8 @@ object HotspotStore {
         _telemetry.update {
             it.copy(
                 remainingSeconds = mins * 60,
+                usageDownloadTotalBytes = savedDownTotal,
+                usageUploadTotalBytes = savedUpTotal,
                 usageTodayBytes = savedTodayBytes,
                 usageTotalBytes = savedTotalBytes,
                 usageStartDate = savedStartDate,
@@ -201,11 +198,12 @@ object HotspotStore {
             .putInt("adb_port", s.adbPort)
             .putString("band", s.band.name)
             .putString("mode", s.shareMode.name)
-            .putString("hotspot_mode", s.hotspotMode.name)
             .putBoolean("floating_widget", s.floatingWidgetEnabled)
             .putBoolean("bg_service", s.backgroundServiceEnabled)
             .putInt("widget_x", s.widgetX)
             .putInt("widget_y", s.widgetY)
+            .putLong("usage_down_total_bytes", t.usageDownloadTotalBytes)
+            .putLong("usage_up_total_bytes", t.usageUploadTotalBytes)
             .putLong("usage_today_bytes", t.usageTodayBytes)
             .putLong("usage_total_bytes", t.usageTotalBytes)
             .putString("usage_start_date", t.usageStartDate)
@@ -216,6 +214,8 @@ object HotspotStore {
     fun saveUsagePrefs(context: Context) {
         val t = _telemetry.value
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putLong("usage_down_total_bytes", t.usageDownloadTotalBytes)
+            .putLong("usage_up_total_bytes", t.usageUploadTotalBytes)
             .putLong("usage_today_bytes", t.usageTodayBytes)
             .putLong("usage_total_bytes", t.usageTotalBytes)
             .putString("usage_start_date", t.usageStartDate)
@@ -223,14 +223,25 @@ object HotspotStore {
             .apply()
     }
 
-    fun recordDataUsage(context: Context, deltaBytes: Long, downBps: Long, upBps: Long, persist: Boolean = false) {
+    fun recordDataUsage(
+        context: Context,
+        deltaDownBytes: Long,
+        deltaUpBytes: Long,
+        downBps: Long,
+        upBps: Long,
+        persist: Boolean = false
+    ) {
         val todayIso = todayIsoDate()
-        val safeDelta = deltaBytes.coerceAtLeast(0L)
+        val safeDown = deltaDownBytes.coerceAtLeast(0L)
+        val safeUp = deltaUpBytes.coerceAtLeast(0L)
+        val safeDelta = safeDown + safeUp
         _telemetry.update { t ->
             val baseToday = if (t.usageTodayDate == todayIso) t.usageTodayBytes else 0L
             t.copy(
                 downloadBytesPerSec = downBps.coerceAtLeast(0L),
                 uploadBytesPerSec = upBps.coerceAtLeast(0L),
+                usageDownloadTotalBytes = t.usageDownloadTotalBytes + safeDown,
+                usageUploadTotalBytes = t.usageUploadTotalBytes + safeUp,
                 usageTodayBytes = baseToday + safeDelta,
                 usageTotalBytes = t.usageTotalBytes + safeDelta,
                 usageTodayDate = todayIso
@@ -246,6 +257,8 @@ object HotspotStore {
             it.copy(
                 downloadBytesPerSec = 0L,
                 uploadBytesPerSec = 0L,
+                usageDownloadTotalBytes = 0L,
+                usageUploadTotalBytes = 0L,
                 usageTodayBytes = 0L,
                 usageTotalBytes = 0L,
                 usageStartDate = startStr,

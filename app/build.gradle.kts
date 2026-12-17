@@ -11,8 +11,8 @@ android {
         applicationId = "com.byd.smarthotspot"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "3.1.4"
+        versionCode = 9
+        versionName = "3.1.5"
     }
 
     signingConfigs {
@@ -26,6 +26,10 @@ android {
 
     buildTypes {
         release {
+            // Sign release APK with the fixed debug.keystore so it upgrades cleanly over previous installs
+            // while running Jetpack Compose in full non-debuggable Release mode (3-5x faster UI on BYD head unit)
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
