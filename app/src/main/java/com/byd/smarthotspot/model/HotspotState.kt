@@ -82,6 +82,7 @@ data class HotspotUiState(
     val isBluetoothOn: Boolean = false,
     val isSystemWifiOn: Boolean = false,
     val isWifiTempDisconnected: Boolean = false,
+    val lastWifiSsid: String = "",
     val autoOffMinutes: Int = 10,
     val isAdbConnected: Boolean = false,
     val isAdbConnecting: Boolean = false,
@@ -143,6 +144,7 @@ object HotspotStore {
         val bg = prefs.getBoolean("bg_service", true)
         val wx = prefs.getInt("widget_x", 36)
         val wy = prefs.getInt("widget_y", 140)
+        val lastWifi = prefs.getString("last_wifi_ssid", "").orEmpty()
         val namesMap = parseDeviceNames(prefs.getString("device_names_map", "").orEmpty())
 
         val todayIso = todayIsoDate()
@@ -165,6 +167,7 @@ object HotspotStore {
                 backgroundServiceEnabled = bg,
                 widgetX = wx,
                 widgetY = wy,
+                lastWifiSsid = lastWifi,
                 customDeviceNames = namesMap
             )
         }
@@ -216,6 +219,15 @@ object HotspotStore {
             .putString("ssid", clean)
             .apply()
         return clean
+    }
+
+    fun saveLastWifiSsid(context: Context, ssid: String) {
+        val clean = ssid.trim()
+        if (clean.isEmpty() || clean == _state.value.lastWifiSsid) return
+        _state.update { it.copy(lastWifiSsid = clean) }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString("last_wifi_ssid", clean)
+            .apply()
     }
 
     fun toggleLanguage(context: Context) {

@@ -577,6 +577,11 @@ class FloatingWidgetService : Service() {
             setTextColor(Color.parseColor("#E2F8F0"))
             background = pillDrawable("#11423B", "#10B981", 1, 12)
             setPadding(dp(12), dp(10), dp(12), dp(10))
+            setOnClickListener {
+                if (HotspotStore.state.value.isSystemWifiOn) {
+                    HotspotService.reconnectSystemWifi(this@FloatingWidgetService)
+                }
+            }
         }
         card.addView(wifiNetworkName)
 
@@ -1242,30 +1247,49 @@ class FloatingWidgetService : Service() {
 
         // Wi-Fi sub-card
         val wifiSsid = AdbHotspotBridge.getLocalWifiSsid(this)
-        val isTempDisc = s.isSystemWifiOn && s.isWifiTempDisconnected && wifiSsid.isBlank()
+        if (wifiSsid.isNotBlank()) {
+            HotspotStore.saveLastWifiSsid(this, wifiSsid)
+        }
+        val knownSsid = wifiSsid.ifBlank { s.lastWifiSsid }
+        val isTempDisc = s.isSystemWifiOn && s.isWifiTempDisconnected
+        val isConnectedToWifi = s.isSystemWifiOn && !isTempDisc && wifiSsid.isNotBlank()
+
         wifiStatusSub.text = when {
             !s.isSystemWifiOn -> offText
             isTempDisc -> if (th) "ตัดการเชื่อมต่อชั่วคราว" else "Temporarily Disconnected"
             wifiSsid.isNotBlank() -> if (th) "เชื่อมต่อ $wifiSsid" else "Connected: $wifiSsid"
             else -> onText
         }
-        wifiStatusSub.setTextColor(Color.parseColor(if (s.isSystemWifiOn) "#34D399" else "#CBD5E1"))
+        wifiStatusSub.setTextColor(Color.parseColor(if (isConnectedToWifi) "#34D399" else if (isTempDisc) "#38BDF8" else "#CBD5E1"))
         wifiSwitchBtn.text = if (s.isSystemWifiOn) onText else offText
         wifiSwitchBtn.background = if (s.isSystemWifiOn) pillDrawable("#10B981", "#34D399", 1, 14) else pillDrawable("#334155", "#475569", 1, 14)
         wifiSwitchBtn.setTextColor(Color.parseColor(if (s.isSystemWifiOn) "#052E16" else "#F1F5F9"))
+
+        // Row 1: Saved/Connected Wi-Fi network (tap to reconnect)
         wifiNetworkName.text = when {
-            isTempDisc -> if (th) "✓  ตัดการเชื่อมต่อชั่วคราวแล้ว" else "✓  Temporarily Disconnected"
-            wifiSsid.isNotBlank() -> "✓  $wifiSsid"
-            s.isSystemWifiOn -> if (th) "เปิด Wi-Fi แล้ว (พร้อมใช้งาน)" else "Wi-Fi ON (Ready)"
-            else -> if (th) "ปิด Wi-Fi อยู่" else "Wi-Fi is OFF"
+            !s.isSystemWifiOn -> if (th) "ปิด Wi-Fi อยู่" else "Wi-Fi is OFF"
+            isConnectedToWifi -> "✓  $wifiSsid"
+            knownSsid.isNotBlank() -> if (th) "$knownSsid  (แตะเพื่อเชื่อมต่อ)" else "$knownSsid  (Tap to connect)"
+            else -> if (th) "เปิด Wi-Fi แล้ว (แตะเพื่อเชื่อมต่อ)" else "Wi-Fi ON (Tap to connect)"
         }
-        wifiNetworkName.background = when {
-            isTempDisc -> pillDrawable("#16324A", "#38BDF8", 1, 12)
-            wifiSsid.isNotBlank() -> pillDrawable("#11423B", "#10B981", 1, 12)
-            else -> pillDrawable("#1E3048", "#334155", 1, 12)
+        wifiNetworkName.background = if (isConnectedToWifi) {
+            pillDrawable("#11423B", "#10B981", 1, 12)
+        } else {
+            pillDrawable("#1E3048", "#334155", 1, 12)
         }
-        wifiDisconnectBtn.text = if (th) "ตัดการเชื่อมต่อชั่วคราว" else "Disconnect Temporarily"
-        wifiDisconnectBtn.visibility = if (s.isSystemWifiOn && wifiSsid.isNotBlank()) View.VISIBLE else View.GONE
+        wifiNetworkName.setTextColor(Color.parseColor(if (isConnectedToWifi) "#E2F8F0" else "#CBD5E1"))
+
+        // Row 2: Temporary Disconnect toggle (shows ✓ when selected & stays disconnected until Row 1 is tapped)
+        wifiDisconnectBtn.visibility = if (s.isSystemWifiOn) View.VISIBLE else View.GONE
+        if (isTempDisc) {
+            wifiDisconnectBtn.text = if (th) "✓  ตัดการเชื่อมต่อชั่วคราว" else "✓  Temporarily Disconnected"
+            wifiDisconnectBtn.background = pillDrawable("#11423B", "#10B981", 1, 12)
+            wifiDisconnectBtn.setTextColor(Color.parseColor("#6EE7B7"))
+        } else {
+            wifiDisconnectBtn.text = if (th) "ตัดการเชื่อมต่อชั่วคราว" else "Disconnect Temporarily"
+            wifiDisconnectBtn.background = pillDrawable("#3B1522", "#F43F5E", 1, 12)
+            wifiDisconnectBtn.setTextColor(Color.parseColor("#FDA4AF"))
+        }
 
         // Hotspot sub-card
         hsStatusSub.text = when {

@@ -47,6 +47,7 @@ class HotspotService : Service() {
         const val ACTION_TOGGLE_BT = "com.byd.smarthotspot.TOGGLE_BT"
         const val ACTION_TOGGLE_WIFI = "com.byd.smarthotspot.TOGGLE_WIFI"
         const val ACTION_DISCONNECT_WIFI = "com.byd.smarthotspot.DISCONNECT_WIFI"
+        const val ACTION_RECONNECT_WIFI = "com.byd.smarthotspot.RECONNECT_WIFI"
         const val ACTION_RESET_USAGE = "com.byd.smarthotspot.RESET_USAGE"
         const val ACTION_DISCONNECT_CLIENTS = "com.byd.smarthotspot.DISCONNECT_CLIENTS"
         const val ACTION_STOP_SERVICE = "com.byd.smarthotspot.STOP_SERVICE"
@@ -68,6 +69,7 @@ class HotspotService : Service() {
         fun toggleBluetooth(context: Context) = sendAction(context, ACTION_TOGGLE_BT)
         fun toggleSystemWifi(context: Context) = sendAction(context, ACTION_TOGGLE_WIFI)
         fun disconnectSystemWifi(context: Context) = sendAction(context, ACTION_DISCONNECT_WIFI)
+        fun reconnectSystemWifi(context: Context) = sendAction(context, ACTION_RECONNECT_WIFI)
         fun resetUsage(context: Context) = sendAction(context, ACTION_RESET_USAGE)
         fun disconnectClients(context: Context) = sendAction(context, ACTION_DISCONNECT_CLIENTS)
 
@@ -92,6 +94,7 @@ class HotspotService : Service() {
             ACTION_TOGGLE_BT -> performToggleBluetooth()
             ACTION_TOGGLE_WIFI -> performToggleWifi()
             ACTION_DISCONNECT_WIFI -> performDisconnectWifi()
+            ACTION_RECONNECT_WIFI -> performReconnectWifi()
             ACTION_DISCONNECT_CLIENTS -> performDisconnectClients()
             ACTION_RESET_USAGE -> {
                 lastRxBytes = -1L
@@ -165,6 +168,10 @@ class HotspotService : Service() {
     }
 
     private fun performDisconnectWifi() {
+        val currentSsid = AdbHotspotBridge.getLocalWifiSsid(this)
+        if (currentSsid.isNotBlank()) {
+            HotspotStore.saveLastWifiSsid(this, currentSsid)
+        }
         HotspotStore.update { it.copy(isWifiTempDisconnected = true) }
         scope.launch {
             AdbHotspotBridge.disconnectSystemWifi(this@HotspotService)
@@ -175,6 +182,26 @@ class HotspotService : Service() {
                     isBluetoothOn = btOn,
                     isSystemWifiOn = wifiOn,
                     isWifiTempDisconnected = wifiOn
+                )
+            }
+        }
+    }
+
+    private fun performReconnectWifi() {
+        HotspotStore.update { it.copy(isWifiTempDisconnected = false) }
+        scope.launch {
+            AdbHotspotBridge.reconnectSystemWifi(this@HotspotService)
+            delay(1200L)
+            val (btOn, wifiOn) = AdbHotspotBridge.queryLocalRadioStates(this@HotspotService)
+            val curSsid = if (wifiOn) AdbHotspotBridge.getLocalWifiSsid(this@HotspotService) else ""
+            if (curSsid.isNotBlank()) {
+                HotspotStore.saveLastWifiSsid(this@HotspotService, curSsid)
+            }
+            HotspotStore.update {
+                it.copy(
+                    isBluetoothOn = btOn,
+                    isSystemWifiOn = wifiOn,
+                    isWifiTempDisconnected = false
                 )
             }
         }
@@ -338,7 +365,14 @@ class HotspotService : Service() {
                 if (tickCounter % 5 == 0) {
                     val (btOn, wifiOn) = AdbHotspotBridge.queryLocalRadioStates(this@HotspotService)
                     val curSsid = if (wifiOn) AdbHotspotBridge.getLocalWifiSsid(this@HotspotService) else ""
-                    val stillTempDisc = if (!wifiOn || curSsid.isNotBlank()) false else s.isWifiTempDisconnected
+                    if (curSsid.isNotBlank()) {
+                        HotspotStore.saveLastWifiSsid(this@HotspotService, curSsid)
+                        if (s.isWifiTempDisconnected) {
+                            // Keep Wi-Fi disconnected until user explicitly taps the Wi-Fi network again
+                            AdbHotspotBridge.disconnectSystemWifi(this@HotspotService)
+                        }
+                    }
+                    val stillTempDisc = if (!wifiOn) false else s.isWifiTempDisconnected
                     if (btOn != s.isBluetoothOn || wifiOn != s.isSystemWifiOn || stillTempDisc != s.isWifiTempDisconnected) {
                         HotspotStore.update {
                             it.copy(

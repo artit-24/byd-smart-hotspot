@@ -267,15 +267,44 @@ object AdbHotspotBridge {
         return cmdOk to ""
     }
 
+    @SuppressLint("MissingPermission")
     fun disconnectSystemWifi(context: Context): Pair<Boolean, String> {
         val localOk = runCatching {
             @Suppress("DEPRECATION")
             val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             @Suppress("DEPRECATION")
+            wm?.configuredNetworks?.forEach { cfg -> wm.disableNetwork(cfg.networkId) }
+            @Suppress("DEPRECATION")
             wm?.disconnect() == true
         }.getOrDefault(false)
         if (cachedDadb != null) {
-            runAdbShell(context, "wpa_cli -i wlan0 disconnect 2>/dev/null; cmd wifi disconnect 2>/dev/null")
+            runAdbShell(
+                context,
+                "wpa_cli -i wlan0 disable_network all 2>/dev/null; " +
+                    "wpa_cli -i wlan0 disconnect 2>/dev/null; " +
+                    "cmd wifi disconnect 2>/dev/null"
+            )
+        }
+        return localOk to ""
+    }
+
+    @SuppressLint("MissingPermission")
+    fun reconnectSystemWifi(context: Context): Pair<Boolean, String> {
+        val localOk = runCatching {
+            @Suppress("DEPRECATION")
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            @Suppress("DEPRECATION")
+            wm?.configuredNetworks?.forEach { cfg -> wm.enableNetwork(cfg.networkId, false) }
+            @Suppress("DEPRECATION")
+            wm?.reconnect() == true
+        }.getOrDefault(false)
+        if (cachedDadb != null) {
+            runAdbShell(
+                context,
+                "wpa_cli -i wlan0 enable_network all 2>/dev/null; " +
+                    "wpa_cli -i wlan0 reconnect 2>/dev/null; " +
+                    "wpa_cli -i wlan0 reassociate 2>/dev/null"
+            )
         }
         return localOk to ""
     }
