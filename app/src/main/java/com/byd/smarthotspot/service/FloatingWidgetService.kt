@@ -1242,8 +1242,10 @@ class FloatingWidgetService : Service() {
 
         // Wi-Fi sub-card
         val wifiSsid = AdbHotspotBridge.getLocalWifiSsid(this)
+        val isTempDisc = s.isSystemWifiOn && s.isWifiTempDisconnected && wifiSsid.isBlank()
         wifiStatusSub.text = when {
             !s.isSystemWifiOn -> offText
+            isTempDisc -> if (th) "ตัดการเชื่อมต่อชั่วคราว" else "Temporarily Disconnected"
             wifiSsid.isNotBlank() -> if (th) "เชื่อมต่อ $wifiSsid" else "Connected: $wifiSsid"
             else -> onText
         }
@@ -1252,9 +1254,15 @@ class FloatingWidgetService : Service() {
         wifiSwitchBtn.background = if (s.isSystemWifiOn) pillDrawable("#10B981", "#34D399", 1, 14) else pillDrawable("#334155", "#475569", 1, 14)
         wifiSwitchBtn.setTextColor(Color.parseColor(if (s.isSystemWifiOn) "#052E16" else "#F1F5F9"))
         wifiNetworkName.text = when {
+            isTempDisc -> if (th) "✓  ตัดการเชื่อมต่อชั่วคราวแล้ว" else "✓  Temporarily Disconnected"
             wifiSsid.isNotBlank() -> "✓  $wifiSsid"
             s.isSystemWifiOn -> if (th) "เปิด Wi-Fi แล้ว (พร้อมใช้งาน)" else "Wi-Fi ON (Ready)"
             else -> if (th) "ปิด Wi-Fi อยู่" else "Wi-Fi is OFF"
+        }
+        wifiNetworkName.background = when {
+            isTempDisc -> pillDrawable("#16324A", "#38BDF8", 1, 12)
+            wifiSsid.isNotBlank() -> pillDrawable("#11423B", "#10B981", 1, 12)
+            else -> pillDrawable("#1E3048", "#334155", 1, 12)
         }
         wifiDisconnectBtn.text = if (th) "ตัดการเชื่อมต่อชั่วคราว" else "Disconnect Temporarily"
         wifiDisconnectBtn.visibility = if (s.isSystemWifiOn && wifiSsid.isNotBlank()) View.VISIBLE else View.GONE

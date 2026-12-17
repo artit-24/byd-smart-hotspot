@@ -81,6 +81,7 @@ data class HotspotUiState(
     val lastDirectError: String = "",
     val isBluetoothOn: Boolean = false,
     val isSystemWifiOn: Boolean = false,
+    val isWifiTempDisconnected: Boolean = false,
     val autoOffMinutes: Int = 10,
     val isAdbConnected: Boolean = false,
     val isAdbConnecting: Boolean = false,

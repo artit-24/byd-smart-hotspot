@@ -165,17 +165,24 @@ class HotspotService : Service() {
     }
 
     private fun performDisconnectWifi() {
+        HotspotStore.update { it.copy(isWifiTempDisconnected = true) }
         scope.launch {
             AdbHotspotBridge.disconnectSystemWifi(this@HotspotService)
-            delay(400L)
+            delay(500L)
             val (btOn, wifiOn) = AdbHotspotBridge.queryLocalRadioStates(this@HotspotService)
-            HotspotStore.update { it.copy(isBluetoothOn = btOn, isSystemWifiOn = wifiOn) }
+            HotspotStore.update {
+                it.copy(
+                    isBluetoothOn = btOn,
+                    isSystemWifiOn = wifiOn,
+                    isWifiTempDisconnected = wifiOn
+                )
+            }
         }
     }
 
     private fun performToggleWifi() {
         val target = !HotspotStore.state.value.isSystemWifiOn
-        HotspotStore.update { it.copy(isSystemWifiOn = target) }
+        HotspotStore.update { it.copy(isSystemWifiOn = target, isWifiTempDisconnected = false) }
         scope.launch {
             AdbHotspotBridge.toggleSystemWifi(this@HotspotService, target)
         }
@@ -330,8 +337,16 @@ class HotspotService : Service() {
 
                 if (tickCounter % 5 == 0) {
                     val (btOn, wifiOn) = AdbHotspotBridge.queryLocalRadioStates(this@HotspotService)
-                    if (btOn != s.isBluetoothOn || wifiOn != s.isSystemWifiOn) {
-                        HotspotStore.update { it.copy(isBluetoothOn = btOn, isSystemWifiOn = wifiOn) }
+                    val curSsid = if (wifiOn) AdbHotspotBridge.getLocalWifiSsid(this@HotspotService) else ""
+                    val stillTempDisc = if (!wifiOn || curSsid.isNotBlank()) false else s.isWifiTempDisconnected
+                    if (btOn != s.isBluetoothOn || wifiOn != s.isSystemWifiOn || stillTempDisc != s.isWifiTempDisconnected) {
+                        HotspotStore.update {
+                            it.copy(
+                                isBluetoothOn = btOn,
+                                isSystemWifiOn = wifiOn,
+                                isWifiTempDisconnected = stillTempDisc
+                            )
+                        }
                     }
                 }
 
