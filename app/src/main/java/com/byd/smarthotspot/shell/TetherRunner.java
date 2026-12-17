@@ -48,49 +48,22 @@ public class TetherRunner {
                 String newPass = args[2];
                 int bandVal = (args.length >= 4 && "5".equals(args[3])) ? 1 : 0; // 0=2.4GHz, 1=5GHz
                 Object wm = getSystemInterface("wifi", "android.net.wifi.IWifiManager$Stub");
-                StringBuilder errs = new StringBuilder();
-
-                // 1) Standard Android 10 method: setWifiApConfiguration(WifiConfiguration, String)
+                WifiConfiguration cfg = null;
                 try {
-                    WifiConfiguration cfg = null;
-                    try {
-                        cfg = invokeGetWifiApConfig(wm);
-                    } catch (Throwable ignored) {}
-                    if (cfg == null) cfg = new WifiConfiguration();
-                    cfg.SSID = newSsid;
-                    cfg.preSharedKey = newPass;
-                    cfg.allowedKeyManagement.clear();
-                    cfg.allowedKeyManagement.set(4); // WPA2_PSK (4 on Android 10)
-                    try {
-                        Field apBandField = WifiConfiguration.class.getDeclaredField("apBand");
-                        apBandField.setAccessible(true);
-                        apBandField.setInt(cfg, bandVal);
-                    } catch (Throwable ignored) {}
-                    if (invokeSetWifiApConfig(wm, cfg)) {
-                        System.out.println("OK: config updated via setWifiApConfiguration");
-                        return;
-                    } else {
-                        errs.append("setWifiApConfiguration returned false");
-                    }
-                } catch (Throwable t) {
-                    Throwable cause = (t.getCause() != null) ? t.getCause() : t;
-                    errs.append("setWifiApConfiguration: ").append(cause.getClass().getSimpleName()).append(" ").append(cause.getMessage());
-                }
-
-                // 2) BYD custom method: setAutoApConfiguration(String ssid, String password)
+                    cfg = invokeGetWifiApConfig(wm);
+                } catch (Throwable ignored) {}
+                if (cfg == null) cfg = new WifiConfiguration();
+                cfg.SSID = newSsid;
+                cfg.preSharedKey = newPass;
+                cfg.allowedKeyManagement.clear();
+                cfg.allowedKeyManagement.set(4); // WPA2_PSK (4 on Android 10)
                 try {
-                    if (invokeSetAutoApConfig(wm, newSsid, newPass)) {
-                        System.out.println("OK: config updated via setAutoApConfiguration");
-                        return;
-                    } else {
-                        errs.append(" | setAutoApConfiguration returned false");
-                    }
-                } catch (Throwable t) {
-                    Throwable cause = (t.getCause() != null) ? t.getCause() : t;
-                    errs.append(" | setAutoApConfiguration: ").append(cause.getClass().getSimpleName()).append(" ").append(cause.getMessage());
-                }
-
-                System.out.println("ERR: " + errs.toString());
+                    Field apBandField = WifiConfiguration.class.getDeclaredField("apBand");
+                    apBandField.setAccessible(true);
+                    apBandField.setInt(cfg, bandVal);
+                } catch (Throwable ignored) {}
+                boolean ok = invokeSetWifiApConfig(wm, cfg);
+                System.out.println(ok ? "OK: config updated via setWifiApConfiguration" : "ERR: setWifiApConfiguration returned false");
             } else if ("inspect".equals(action)) {
                 inspectService("bydwifi", "android.net.wifi.IBydWifiManager$Stub", true);
                 inspectService("connect_manager_service", "com.byd.connectmanager.IBYDConnectManager$Stub", true);
@@ -212,18 +185,5 @@ public class TetherRunner {
             return true;
         }
         throw new NoSuchMethodException("setWifiApConfiguration not found");
-    }
-
-    private static boolean invokeSetAutoApConfig(Object wm, String ssid, String password) throws Exception {
-        for (Method m : wm.getClass().getMethods()) {
-            if (!"setAutoApConfiguration".equals(m.getName())) continue;
-            Class<?>[] p = m.getParameterTypes();
-            if (p.length == 2 && p[0] == String.class && p[1] == String.class) {
-                Object res = m.invoke(wm, ssid, password);
-                if (res instanceof Boolean) return (Boolean) res;
-                return true;
-            }
-        }
-        throw new NoSuchMethodException("setAutoApConfiguration(String, String) not found");
     }
 }

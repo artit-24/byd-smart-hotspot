@@ -19,6 +19,8 @@ import java.util.concurrent.TimeoutException
 
 object AdbHotspotBridge {
 
+    private const val TRAFFIC_MONITOR_PKG = "com.byd.trafficmonitor"
+
     @Volatile
     private var cachedDadb: Dadb? = null
     @Volatile
@@ -90,6 +92,9 @@ object AdbHotspotBridge {
                     dadb.shell("settings put global tether_offload_disabled 1")
                 }
 
+                val tmDisabled = checkTrafficMonitorDisabled(context)
+                HotspotStore.update { it.copy(isTrafficMonitorDisabled = tmDisabled) }
+
                 // Attempt to read real Hotspot SSID/Password from DiLink 3.0
                 val (_, cfgNote) = syncRealHotspotConfigIfPossible(context)
 
@@ -97,6 +102,7 @@ object AdbHotspotBridge {
                     appendLine("✅ เชื่อมต่อ Local ADB สำเร็จ")
                     appendLine(idRes.output.trim())
                     appendLine("• เปิดสิทธิ์วิดเจ็ตลอย, dun=0 & offload_disabled=1 แล้ว")
+                    appendLine("• BYD TrafficMonitor: " + if (tmDisabled) "ปิดอยู่ (ปลดล็อกแล้ว)" else "ทำงานอยู่ (ค่าเดิม)")
                     if (cfgNote.isNotEmpty()) append("• $cfgNote")
                 }.trim()
             }.getOrElse { e ->
@@ -115,6 +121,56 @@ object AdbHotspotBridge {
             false to "เชื่อมต่อ ADB ผิดพลาด: ${e.javaClass.simpleName} - ${e.message}"
         } finally {
             executor.shutdownNow()
+        }
+    }
+
+    fun checkTrafficMonitorDisabled(context: Context): Boolean {
+        if (cachedDadb == null) return HotspotStore.state.value.isTrafficMonitorDisabled
+        val (_, disabledPkgs) = runAdbShell(context, "pm list packages -d")
+        return disabledPkgs.contains(TRAFFIC_MONITOR_PKG)
+    }
+
+    /**
+     * Disables or re-enables BYD's built-in Data Monitor (com.byd.trafficmonitor).
+     * Completely reversible via `pm enable com.byd.trafficmonitor`.
+     */
+    fun setTrafficMonitorUnlocked(context: Context, unlock: Boolean): Pair<Boolean, String> {
+        val (ok, connMsg) = if (cachedDadb != null) true to "" else connectLocalAdb(context)
+        if (!ok) return false to connMsg
+
+        return if (unlock) {
+            val (pmOk, pmOut) = runAdbShell(context, "pm disable-user --user 0 $TRAFFIC_MONITOR_PKG 2>&1")
+            runAdbShell(context, "settings put global private_dns_mode off")
+            runAdbShell(context, "settings put global tether_dun_required 0")
+            runAdbShell(context, "settings put global tether_offload_disabled 1")
+
+            val disabledNow = checkTrafficMonitorDisabled(context)
+            HotspotStore.update { it.copy(isTrafficMonitorDisabled = disabledNow) }
+
+            if (disabledNow && HotspotStore.state.value.isHotspotOn) {
+                val apkPath = getApkPath(context)
+                if (!apkPath.isNullOrEmpty()) {
+                    runAdbShell(context, "CLASSPATH='$apkPath' app_process /system/bin com.byd.smarthotspot.shell.TetherRunner stop")
+                    runCatching { Thread.sleep(1500L) }
+                    runAdbShell(context, "svc wifi disable")
+                    runAdbShell(context, "CLASSPATH='$apkPath' app_process /system/bin com.byd.smarthotspot.shell.TetherRunner start")
+                }
+            }
+
+            if (disabledNow || pmOk) {
+                true to "✅ ปิด BYD TrafficMonitor + private_dns_mode=off และรีสตาร์ท Hotspot แล้ว\n($pmOut)"
+            } else {
+                false to "ปิด BYD TrafficMonitor ไม่สำเร็จ: $pmOut"
+            }
+        } else {
+            val (pmOk, pmOut) = runAdbShell(context, "pm enable $TRAFFIC_MONITOR_PKG 2>&1")
+            val disabledNow = checkTrafficMonitorDisabled(context)
+            HotspotStore.update { it.copy(isTrafficMonitorDisabled = disabledNow) }
+            if (!disabledNow || pmOk) {
+                true to "✅ เปิดคืน BYD TrafficMonitor เป็นค่าเดิมเรียบร้อยแล้ว\n($pmOut)"
+            } else {
+                false to "เปิดคืน BYD TrafficMonitor ไม่สำเร็จ: $pmOut"
+            }
         }
     }
 
@@ -150,12 +206,12 @@ object AdbHotspotBridge {
             }
             return false to "รถส่งค่าชื่อ/รหัสไม่สมบูรณ์ ($raw) — กรุณากรอกให้ตรงกับหน้าตั้งค่ารถ"
         }
-        return false to "ไม่สามารถดึงชื่อ/รหัสจริงจากรถได้ ($out) — กรุณากรอกให้ตรงกับหน้าตั้งค่ารถ"
+        return false to "ระบบรถล็อกการอ่านชื่อ/รหัสผ่าน ADB — กรุณากรอกชื่อและรหัสให้ตรงกับหน้า 'ตั้งค่ารถ'"
     }
 
     /**
      * Pushes custom SSID, Password, and Band to the car's SoftAP via TetherRunner.
-     * Automatically restarts Hotspot if it is currently ON so the live broadcast matches the new QR Code.
+     * Reports honestly when DiLink 3.0 restricts SoftAP modification from ADB.
      */
     fun applyHotspotConfig(
         context: Context,
@@ -165,9 +221,9 @@ object AdbHotspotBridge {
         restartIfRunning: Boolean = true
     ): Pair<Boolean, String> {
         if (cachedDadb == null) {
-            return false to "บันทึกในแอปแล้ว (ยังไม่ได้เชื่อม ADB — กดเปิดหน้าตั้งค่ารถเพื่อตั้งชื่อ/รหัสให้ตรงกัน)"
+            return false to "บันทึกค่าลง QR Code แล้ว — กด 'ตั้งค่ารถ' เพื่อตั้งชื่อ/รหัสของรถให้ตรงกันเพื่อให้สแกนติด"
         }
-        val apkPath = getApkPath(context) ?: return false to "บันทึกในแอปแล้ว (ไม่พบพาธ APK สำหรับส่งค่าไปยังรถ)"
+        val apkPath = getApkPath(context) ?: return false to "บันทึกค่าลง QR Code แล้ว (ไม่พบพาธ APK)"
         val safeSsid = ssid.replace("'", "").trim()
         val safePass = password.replace("'", "").trim()
         val bandArg = if (band == WifiBand.BAND_5) "5" else "2"
@@ -187,9 +243,9 @@ object AdbHotspotBridge {
                 runCatching { Thread.sleep(1500L) }
                 runAdbShell(context, "svc wifi disable")
                 runAdbShell(context, "CLASSPATH='$apkPath' app_process /system/bin com.byd.smarthotspot.shell.TetherRunner start")
-                true to "อัปเดตชื่อ '$safeSsid' และรีสตาร์ท Hotspot ใหม่สำเร็จ ✅\n($out)"
+                true to "อัปเดตชื่อ '$safeSsid' และรีสตาร์ท Hotspot ใหม่สำเร็จ ✅"
             } else {
-                true to "อัปเดตชื่อ '$safeSsid' และรหัสผ่านไปยังระบบรถสำเร็จ ✅\n($out)"
+                true to "อัปเดตชื่อ '$safeSsid' และรหัสผ่านไปยังระบบรถสำเร็จ ✅"
             }
         } else {
             HotspotStore.update {
@@ -199,7 +255,7 @@ object AdbHotspotBridge {
                 )
             }
             HotspotStore.savePrefs(context)
-            false to "บันทึกในแอปแล้ว แต่ระบบ DiLink 3.0 จำกัดสิทธิ์การเปลี่ยนชื่อจาก ADB\n($out)\n→ ระบบล็อกโหมดสุ่มรหัสชั่วคราวแล้ว เพื่อกัน QR Code สแกนไม่ติด"
+            false to "บันทึกค่าลง QR Code แล้ว — กด 'ตั้งค่ารถ' เพื่อตั้งชื่อ/รหัสของรถให้ตรงกันเพื่อให้สแกนติด (DiLink 3.0 ล็อกการเปลี่ยนชื่อจาก ADB)"
         }
     }
 
@@ -234,45 +290,25 @@ object AdbHotspotBridge {
         val (_, wifiOn) = runAdbShell(context, "settings get global wifi_on")
         val (_, dun) = runAdbShell(context, "settings get global tether_dun_required")
         val (_, offload) = runAdbShell(context, "settings get global tether_offload_disabled")
+        val (_, privDns) = runAdbShell(context, "settings get global private_dns_mode")
         val (_, ipFwd) = runAdbShell(context, "cat /proc/sys/net/ipv4/ip_forward")
         val (pingOk, _) = runAdbShell(context, "ping -c 1 -W 2 8.8.8.8")
         val (_, wlanIp) = runAdbShell(context, "ip addr show wlan0 | grep 'inet '")
-        val (_, sysSettings) = runAdbShell(
-            context,
-            "settings list system | grep -i -E 'wifi|tether|ap|net|byd|hotspot|share|sim|data'"
-        )
-        val (_, secSettings) = runAdbShell(
-            context,
-            "settings list secure | grep -i -E 'wifi|tether|ap|net|byd|hotspot|share|sim|data'"
-        )
-        val (_, netProcs) = runAdbShell(
-            context,
-            "ps -A | grep -i -E 'dns|tether|hostapd|byd.*net|netd|wpa'"
-        )
-        val (_, bydPkgs) = runAdbShell(
-            context,
-            "pm list packages | grep -i -E 'byd|wifi|tether|net|apn|hotspot|connect'"
-        )
-        val (_, initBydNet) = runAdbShell(
-            context,
-            "grep -rn -i -E 'byd_network_config|network.defense' /system/etc/init /vendor/etc/init 2>&1 | head -n 30"
-        )
+        val (_, neighWlan) = runAdbShell(context, "ip neigh show dev wlan0")
+        val (_, netDev) = runAdbShell(context, "grep -E 'wlan0|rmnet_data0' /proc/net/dev")
+        val tmDisabled = checkTrafficMonitorDisabled(context)
+        HotspotStore.update { it.copy(isTrafficMonitorDisabled = tmDisabled) }
 
         return buildString {
-            appendLine("=== BYD Smart Hotspot System/Secure/Pkg Inspect ===")
+            appendLine("=== BYD Smart Hotspot Diagnostics ===")
             appendLine("ADB: $idOut")
-            appendLine("data=$simData | wifi_on=$wifiOn | dun=$dun | offload_dis=$offload | fwd=$ipFwd | ping=" + (if (pingOk) "OK" else "FAIL"))
+            appendLine("data=$simData | wifi_on=$wifiOn | dun=$dun | offload_dis=$offload | dns=$privDns | fwd=$ipFwd")
+            appendLine("ping=" + (if (pingOk) "OK" else "FAIL") + " | TrafficMonitor=" + (if (tmDisabled) "DISABLED" else "ENABLED"))
             appendLine("wlan0: " + wlanIp.ifEmpty { "none" })
-            appendLine("\n--- settings system ---")
-            appendLine(sysSettings)
-            appendLine("\n--- settings secure ---")
-            appendLine(secSettings)
-            appendLine("\n--- Network Processes (ps -A) ---")
-            appendLine(netProcs)
-            appendLine("\n--- BYD / Network Packages ---")
-            appendLine(bydPkgs)
-            appendLine("\n--- init byd_network_config ---")
-            appendLine(initBydNet)
+            appendLine("\n--- NetDev (rx/tx) ---")
+            appendLine(netDev)
+            appendLine("\n--- Neigh (wlan0) ---")
+            appendLine(neighWlan)
         }.trim()
     }
 
@@ -295,7 +331,7 @@ object AdbHotspotBridge {
             runAdbShell(context, "svc data enable")
             runAdbShell(context, "settings put global tether_dun_required 0")
             runAdbShell(context, "settings put global tether_offload_disabled 1")
-            // Best-effort push custom SSID/pass/band before starting (do not restart yet)
+            // Best-effort push custom SSID/pass/band before starting only if writable
             if (HotspotStore.state.value.canWriteApConfig) {
                 applyHotspotConfig(context, ssid, password, band, restartIfRunning = false)
             }

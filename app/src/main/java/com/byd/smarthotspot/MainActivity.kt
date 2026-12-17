@@ -457,7 +457,7 @@ private fun DashboardTab(state: HotspotUiState, onOpenSettings: () -> Unit) {
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
                     Text(
-                        "⚠ ยังไม่ได้ยืนยันรหัสจริงจากรถ — แตะที่นี่เพื่อไปตั้งค่า/ดึงรหัสจริง",
+                        "⚠ ยังไม่ได้ยืนยันรหัสจริงจากรถ — แตะที่นี่เพื่อไปตั้งค่าให้ตรงกับรถ",
                         color = Color(0xFFFDE68A),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
@@ -609,7 +609,7 @@ private fun SettingsTab(state: HotspotUiState) {
                         }
                         if (!state.canWriteApConfig) {
                             if (isNotEmpty()) append("\n")
-                            append("🔒 รถล็อกการเปลี่ยนรหัสผ่าน ADB — โหมดสุ่มรหัส (One-Time) ถูกปิดไว้เพื่อให้ QR ตรงกับรหัสจริงของรถ")
+                            append("🔒 รถล็อกการเปลี่ยนรหัสผ่าน ADB — กด 'ตั้งค่ารถ' เพื่อตั้งชื่อ/รหัสให้ตรงกัน (โหมดสุ่มรหัสถูกปิดไว้)")
                         }
                     }
                     Text(
@@ -665,7 +665,7 @@ private fun SettingsTab(state: HotspotUiState) {
                         }
                         HotspotStore.savePrefs(context)
                         busy = true
-                        configNotice = "กำลังบันทึกและส่งค่าไปที่รถ..."
+                        configNotice = "กำลังบันทึกและตรวจสอบกับระบบรถ..."
                         scope.launch {
                             val (_, msg) = withContext(Dispatchers.IO) {
                                 AdbHotspotBridge.applyHotspotConfig(context, cleanSsid, cleanPass, state.band)
@@ -775,13 +775,50 @@ private fun SettingsTab(state: HotspotUiState) {
                 }
             }
 
+            // Unlock / Restore BYD TrafficMonitor button
+            Button(
+                enabled = !busy,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (state.isTrafficMonitorDisabled) Color(0xFF334155) else EmeraldAccent,
+                    contentColor = if (state.isTrafficMonitorDisabled) Color.White else BgDark
+                ),
+                onClick = {
+                    val targetUnlock = !state.isTrafficMonitorDisabled
+                    busy = true
+                    exportNotice = if (targetUnlock) {
+                        "กำลังปิด BYD TrafficMonitor + private_dns_mode=off..."
+                    } else {
+                        "กำลังเปิดคืน BYD TrafficMonitor..."
+                    }
+                    scope.launch {
+                        val (_, msg) = withContext(Dispatchers.IO) {
+                            AdbHotspotBridge.setTrafficMonitorUnlocked(context, targetUnlock)
+                        }
+                        HotspotStore.update { it.copy(adbLog = msg) }
+                        exportNotice = msg.lineSequence().firstOrNull().orEmpty()
+                        busy = false
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    if (state.isTrafficMonitorDisabled) {
+                        "เปิดคืน BYD TrafficMonitor (ค่าเดิม)"
+                    } else {
+                        "ปลดล็อกเน็ตซิม (ปิด BYD TrafficMonitor)"
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(
                     enabled = !busy,
                     onClick = {
                         busy = true
                         exportNotice = ""
-                        HotspotStore.update { it.copy(adbLog = "กำลังตรวจสอบ DiLink เชิงลึก...") }
+                        HotspotStore.update { it.copy(adbLog = "กำลังตรวจสอบ DiLink ...") }
                         scope.launch {
                             val diag = withContext(Dispatchers.IO) { AdbHotspotBridge.runDiagnostics(context) }
                             HotspotStore.update { it.copy(isAdbConnected = AdbHotspotBridge.isConnected(), adbLog = diag) }

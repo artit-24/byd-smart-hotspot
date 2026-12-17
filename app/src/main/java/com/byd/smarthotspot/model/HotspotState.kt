@@ -32,6 +32,7 @@ data class HotspotUiState(
     val oneTimePassword: String = generateOneTimePassword(),
     val isConfigVerified: Boolean = false,
     val canWriteApConfig: Boolean = true,
+    val isTrafficMonitorDisabled: Boolean = false,
     val autoOffMinutes: Int = 10,
     val remainingSeconds: Int = 600,
     val isAdbConnected: Boolean = false,
