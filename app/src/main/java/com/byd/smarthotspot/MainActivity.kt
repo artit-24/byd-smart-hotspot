@@ -1,7 +1,9 @@
 package com.byd.smarthotspot
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -16,6 +18,10 @@ import com.byd.smarthotspot.service.HotspotService
  * and excludes itself from Recent Apps so Clear-All does not kill the hotspot.
  */
 class MainActivity : Activity() {
+
+    companion object {
+        private const val REQ_LOCATION = 1002
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -34,10 +40,37 @@ class MainActivity : Activity() {
                 }
                 startActivity(intent)
             }
-        } else {
-            FloatingWidgetService.start(this, expand = true)
+            finish()
+            return
         }
 
+        FloatingWidgetService.start(this, expand = true)
+
+        // Ensure Location + Background Location permissions are granted for Android 10 Wi-Fi Direct / SSID
+        val missing = mutableListOf<String>()
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            missing.add(Manifest.permission.ACCESS_FINE_LOCATION)
+            missing.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED
+        ) {
+            missing.add(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        }
+
+        if (missing.isNotEmpty()) {
+            requestPermissions(missing.toTypedArray(), REQ_LOCATION)
+        } else {
+            finish()
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         finish()
     }
 }

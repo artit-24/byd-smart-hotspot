@@ -689,6 +689,22 @@ class FloatingWidgetService : Service() {
         ssidRow.addView(editSsidBtn)
         hsPageQr.addView(ssidRow)
 
+        bandChip = makeChipButton("คลื่นสัญญาณ: 5 GHz", "#13223B", "#2A446B", "#67E8F9", 12.5f) {
+            HotspotStore.update {
+                it.copy(band = if (it.band == WifiBand.BAND_5) WifiBand.BAND_2_4 else WifiBand.BAND_5)
+            }
+            HotspotStore.savePrefs(this@FloatingWidgetService)
+            if (HotspotStore.state.value.isHotspotOn) {
+                HotspotService.restartHotspot(this@FloatingWidgetService)
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        hsPageQr.addView(bandChip)
+
         // ---- PAGE 1: DATA USAGE STATS ----
         hsPageStats = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -842,21 +858,7 @@ class FloatingWidgetService : Service() {
         }
         hsPageClients.addView(disconnectAllBtn)
 
-        bandChip = makeChipButton("คลื่นสัญญาณ: 5 GHz", "#13223B", "#2A446B", "#67E8F9", 12.5f) {
-            HotspotStore.update {
-                it.copy(band = if (it.band == WifiBand.BAND_5) WifiBand.BAND_2_4 else WifiBand.BAND_5)
-            }
-            HotspotStore.savePrefs(this@FloatingWidgetService)
-            if (HotspotStore.state.value.isHotspotOn) {
-                HotspotService.restartHotspot(this@FloatingWidgetService)
-            }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
-        hsPageClients.addView(bandChip)
+
 
         card.addView(hsPageQr)
         card.addView(hsPageStats)

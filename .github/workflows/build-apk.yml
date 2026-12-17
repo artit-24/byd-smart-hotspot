@@ -27,9 +27,12 @@ jobs:
       - name: Build Release APK (Fast UI)
         run: gradle assembleRelease --stacktrace
 
+      - name: Rename APK to BYD Smart Hotspot
+        run: cp app/build/outputs/apk/release/app-release.apk "app/build/outputs/apk/release/BYD Smart Hotspot.apk"
+
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: BYD-Smart-Hotspot-release-apk
-          path: app/build/outputs/apk/release/app-release.apk
+          name: BYD Smart Hotspot
+          path: app/build/outputs/apk/release/BYD Smart Hotspot.apk
           retention-days: 30

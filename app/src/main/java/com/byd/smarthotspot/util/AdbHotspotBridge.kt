@@ -18,6 +18,7 @@ import java.util.concurrent.TimeoutException
 object AdbHotspotBridge {
 
     private val adbLock = Any()
+    private val connectLock = Any()
 
     @Volatile
     private var cachedDadb: Dadb? = null
@@ -74,11 +75,14 @@ object AdbHotspotBridge {
     fun connectLocalAdb(
         context: Context,
         port: Int = HotspotStore.state.value.adbPort
-    ): Pair<Boolean, String> {
+    ): Pair<Boolean, String> = synchronized(connectLock) {
+        if (cachedDadb != null && cachedPort == port) {
+            return@synchronized true to "ADB connected"
+        }
         disconnect()
 
         if (!isPortOpen("127.0.0.1", port, 1200)) {
-            return false to "Local ADB port unavailable"
+            return@synchronized false to "Local ADB port unavailable"
         }
 
         val executor = Executors.newSingleThreadExecutor()
@@ -102,6 +106,7 @@ object AdbHotspotBridge {
                         "appops set $pkg SYSTEM_ALERT_WINDOW allow; " +
                         "pm grant $pkg android.permission.ACCESS_FINE_LOCATION; " +
                         "pm grant $pkg android.permission.ACCESS_COARSE_LOCATION; " +
+                        "pm grant $pkg android.permission.ACCESS_BACKGROUND_LOCATION; " +
                         "settings put secure location_mode 3; " +
                         "settings put global tether_dun_required 0; " +
                         "settings put global tether_offload_disabled 1"
@@ -121,7 +126,7 @@ object AdbHotspotBridge {
             }
         }
 
-        return try {
+        try {
             future.get(10, TimeUnit.SECONDS)
         } catch (_: TimeoutException) {
             future.cancel(true)
@@ -205,7 +210,8 @@ object AdbHotspotBridge {
                 "svc data enable; " +
                 "settings put secure location_mode 3; " +
                 "pm grant $pkg android.permission.ACCESS_FINE_LOCATION; " +
-                "pm grant $pkg android.permission.ACCESS_COARSE_LOCATION"
+                "pm grant $pkg android.permission.ACCESS_COARSE_LOCATION; " +
+                "pm grant $pkg android.permission.ACCESS_BACKGROUND_LOCATION"
         )
     }
 
