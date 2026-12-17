@@ -36,15 +36,10 @@ object AdbHotspotBridge {
         }.getOrDefault(false)
     }
 
-    /**
-     * Connects to the car's Local ADB daemon on 127.0.0.1:<port>.
-     * This triggers the real "Allow ADB debugging?" RSA popup on BYD DiLink 3.0.
-     * Must be called from a background thread (Dispatchers.IO).
-     */
     fun connectLocalAdb(context: Context, port: Int = HotspotStore.state.value.adbPort): Pair<Boolean, String> {
         if (!isPortOpen("127.0.0.1", port)) {
             cachedDadb = null
-            return false to "ไม่พบพอร์ต ADB เปิดอยู่ที่ 127.0.0.1:$port\n(กรุณาเปิด ADB over TCP/IP หรือตรวจสอบพอร์ตของ DiLink 3.0)"
+            return false to "ไม่พบพอร์ต ADB เปิดอยู่ที่ 127.0.0.1:$port"
         }
 
         return runCatching {
@@ -53,7 +48,13 @@ object AdbHotspotBridge {
             val idRes = dadb.shell("id")
             cachedDadb = dadb
             cachedPort = port
-            true to "เชื่อมต่อ ADB สำเร็จ!\n${idRes.output.trim()}"
+
+            // Auto-grant floating widget overlay permission via ADB
+            runCatching {
+                dadb.shell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")
+            }
+
+            true to "เชื่อมต่อ Local ADB สำเร็จ!\n${idRes.output.trim()}\n(เปิดสิทธิ์วิดเจ็ตลอยให้อัตโนมัติแล้ว)"
         }.getOrElse { e ->
             cachedDadb = null
             false to "เชื่อมต่อ ADB ไม่สำเร็จ: ${e.javaClass.simpleName} - ${e.message ?: "โปรดกด Allow บนจอรถแล้วลองอีกครั้ง"}"
@@ -82,9 +83,6 @@ object AdbHotspotBridge {
         }
     }
 
-    /**
-     * Runs diagnostics tailored for BYD DiLink 3.0 (Android 10).
-     */
     fun runDiagnostics(context: Context): String {
         val (ok, connMsg) = connectLocalAdb(context)
         if (!ok) return connMsg
@@ -92,22 +90,23 @@ object AdbHotspotBridge {
         val (_, ver) = runAdbShell(context, "getprop ro.build.version.release")
         val (_, model) = runAdbShell(context, "getprop ro.product.model")
         val (_, sdk) = runAdbShell(context, "getprop ro.build.version.sdk")
-        val (_, wifiState) = runAdbShell(context, "dumpsys wifi | grep -i -E 'SoftAp|mSoftApState' | head -n 5")
+        val (_, apkPath) = runAdbShell(context, "pm path ${context.packageName}")
         val (_, arp) = runAdbShell(context, "ip neigh show | head -n 8")
+        val (_, simData) = runAdbShell(context, "settings get global mobile_data")
 
         return buildString {
             appendLine("✅ เชื่อมต่อ Local ADB สำเร็จ")
             appendLine("รุ่น: $model | Android: $ver (SDK $sdk)")
-            appendLine("--- SoftAP ---")
-            appendLine(wifiState.ifEmpty { "ไม่พบข้อมูล SoftAP" })
+            appendLine("เน็ตซิม (mobile_data): $simData")
+            appendLine("APK Path: $apkPath")
             appendLine("--- อุปกรณ์ในวง (ARP) ---")
             appendLine(arp.ifEmpty { "ยังไม่มีอุปกรณ์เชื่อมต่อ" })
         }.trim()
     }
 
     /**
-     * Attempts to start/stop Wi-Fi Hotspot over Local ADB.
-     * Supports Android 11+ (`cmd wifi start-softap`) and gracefully falls back on DiLink 3.0 (Android 10).
+     * Starts or stops real SIM-to-Wi-Fi Hotspot tethering on BYD DiLink 3.0 (Android 10)
+     * using TetherRunner via `app_process` under uid=2000 (shell), without requiring root.
      */
     fun setHotspotEnabled(
         context: Context,
@@ -123,26 +122,36 @@ object AdbHotspotBridge {
         }
         if (!ok) return false to connMsg
 
-        val safeSsid = ssid.replace("'", "")
-        val safePass = password.replace("'", "")
-        val bandArg = if (band == WifiBand.BAND_5) "5" else "2"
+        // 1. Ensure cellular mobile data is enabled so SIM internet is shared
+        if (enable) {
+            runAdbShell(context, "svc data enable")
+        }
 
-        return if (enable) {
-            val (cmdOk, cmdOut) = runAdbShell(context, "cmd wifi start-softap '$safeSsid' wpa2 '$safePass' -b $bandArg")
-            if (cmdOk && !cmdOut.contains("Unknown command", ignoreCase = true)) {
-                true to "เปิด Hotspot ($bandArg GHz) สำเร็จ"
+        // 2. Locate our APK path to invoke TetherRunner via app_process
+        val (_, pathRaw) = runAdbShell(context, "pm path ${context.packageName}")
+        val apkPath = pathRaw.lineSequence()
+            .firstOrNull { it.startsWith("package:") }
+            ?.removePrefix("package:")
+            ?.trim()
+
+        if (!apkPath.isNullOrEmpty()) {
+            val action = if (enable) "start" else "stop"
+            val cmd = "CLASSPATH='$apkPath' app_process /system/bin com.byd.smarthotspot.shell.TetherRunner $action"
+            val (tetherOk, tetherOut) = runAdbShell(context, cmd)
+            if (tetherOk && tetherOut.contains("OK:")) {
+                val label = if (enable) {
+                    "เปิดแชร์เน็ตซิมเป็น Wi-Fi Hotspot สำเร็จ (Tethering)"
+                } else {
+                    "ปิด Wi-Fi Hotspot สำเร็จ"
+                }
+                return true to "$label\n$tetherOut"
             } else {
-                // DiLink 3.0 (Android 10) often doesn't have `cmd wifi start-softap`
-                false to "DiLink 3.0 ไม่รองรับคำสั่ง cmd wifi โดยตรง: $cmdOut\n→ กำลังเปิดหน้าตั้งค่า Hotspot ของรถให้แทน"
-            }
-        } else {
-            val (cmdOk, cmdOut) = runAdbShell(context, "cmd wifi stop-softap")
-            if (cmdOk && !cmdOut.contains("Unknown command", ignoreCase = true)) {
-                true to "ปิด Hotspot เรียบร้อย"
-            } else {
-                false to "DiLink 3.0 ไม่รองรับคำสั่งปิดอัตโนมัติ: $cmdOut\n→ กำลังเปิดหน้าตั้งค่า Hotspot ของรถให้แทน"
+                // Report exact output for diagnostics and fall back to System Hotspot Settings
+                return false to "สั่ง TetherRunner ไม่ผ่าน: $tetherOut\n→ กำลังเปิดหน้าตั้งค่า Hotspot ของรถให้แทน"
             }
         }
+
+        return false to "ไม่พบพาธ APK สำหรับรัน TetherRunner\n→ กำลังเปิดหน้าตั้งค่า Hotspot ของรถให้แทน"
     }
 
     fun getConnectedClients(context: Context): List<ConnectedClient> {

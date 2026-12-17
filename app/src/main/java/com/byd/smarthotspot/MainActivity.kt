@@ -305,6 +305,11 @@ private fun DashboardTab(state: com.byd.smarthotspot.model.HotspotUiState, conte
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text("สแกน QR Code เพื่อเชื่อมต่อ Wi-Fi", color = Color.White, fontWeight = FontWeight.Bold)
+        Text(
+            "หมายเหตุ: ตั้งชื่อ Wi-Fi และรหัสผ่านในแท็บตั้งค่าให้ตรงกับ Hotspot ของรถเพื่อให้มือถือสแกนเชื่อมได้",
+            color = Color(0xFF94A3B8),
+            fontSize = 11.sp
+        )
         Spacer(Modifier.height(12.dp))
         qrBitmap?.let { bmp ->
             Box(
