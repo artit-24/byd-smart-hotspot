@@ -90,16 +90,20 @@ object AdbHotspotBridge {
         val (_, ver) = runAdbShell(context, "getprop ro.build.version.release")
         val (_, model) = runAdbShell(context, "getprop ro.product.model")
         val (_, sdk) = runAdbShell(context, "getprop ro.build.version.sdk")
-        val (_, apkPath) = runAdbShell(context, "pm path ${context.packageName}")
-        val (_, arp) = runAdbShell(context, "ip neigh show | head -n 8")
         val (_, simData) = runAdbShell(context, "settings get global mobile_data")
+        val (_, dun) = runAdbShell(context, "settings get global tether_dun_required")
+        val (pingOk, pingOut) = runAdbShell(context, "ping -c 1 -W 2 8.8.8.8")
+        val (_, connInfo) = runAdbShell(context, "dumpsys connectivity | grep -i -E 'Active default|Tethered|upstream|rmnet' | head -n 10")
+        val (_, arp) = runAdbShell(context, "ip neigh show | head -n 8")
 
         return buildString {
             appendLine("✅ เชื่อมต่อ Local ADB สำเร็จ")
             appendLine("รุ่น: $model | Android: $ver (SDK $sdk)")
-            appendLine("เน็ตซิม (mobile_data): $simData")
-            appendLine("APK Path: $apkPath")
-            appendLine("--- อุปกรณ์ในวง (ARP) ---")
+            appendLine("mobile_data=$simData | tether_dun_required=$dun")
+            appendLine("เน็ตจากซิมรถ (ping 8.8.8.8): " + if (pingOk) "ผ่าน ✅" else "ไม่ผ่าน ❌ ($pingOut)")
+            appendLine("--- Connectivity ---")
+            appendLine(connInfo.ifEmpty { "ไม่มีข้อมูล" })
+            appendLine("--- อุปกรณ์ที่เชื่อมอยู่ (ARP) ---")
             appendLine(arp.ifEmpty { "ยังไม่มีอุปกรณ์เชื่อมต่อ" })
         }.trim()
     }
@@ -122,9 +126,10 @@ object AdbHotspotBridge {
         }
         if (!ok) return false to connMsg
 
-        // 1. Ensure cellular mobile data is enabled so SIM internet is shared
+        // 1. Ensure cellular mobile data is enabled & route Hotspot via normal SIM APN (no separate DUN APN)
         if (enable) {
             runAdbShell(context, "svc data enable")
+            runAdbShell(context, "settings put global tether_dun_required 0")
         }
 
         // 2. Locate our APK path to invoke TetherRunner via app_process
