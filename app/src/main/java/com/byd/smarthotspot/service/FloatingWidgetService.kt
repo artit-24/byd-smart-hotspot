@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
@@ -19,6 +20,7 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import com.byd.smarthotspot.R
 import com.byd.smarthotspot.model.AppLanguage
 import com.byd.smarthotspot.model.ConnectedClient
@@ -28,6 +30,7 @@ import com.byd.smarthotspot.model.daysSince
 import com.byd.smarthotspot.model.formatBytes
 import com.byd.smarthotspot.model.formatSpeed
 import com.byd.smarthotspot.util.AdbHotspotBridge
+import com.byd.smarthotspot.util.DonateReminderManager
 import com.byd.smarthotspot.util.QrCodeHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +45,8 @@ class FloatingWidgetService : Service() {
     private var windowManager: WindowManager? = null
     private var rootView: LinearLayout? = null
     private var dialogOverlayView: LinearLayout? = null
+    private var donateOverlayView: LinearLayout? = null
+    private var hasAutoShownDonateThisSession = false
     private var params: WindowManager.LayoutParams? = null
     private var expanded = false
     // 0 = Bluetooth, 1 = Wi-Fi, 2 = Hotspot
@@ -100,6 +105,7 @@ class FloatingWidgetService : Service() {
     private lateinit var dot1: TextView
     private lateinit var dot2: TextView
     private lateinit var hsFooterText: TextView
+    private lateinit var donateBtn: TextView
     private lateinit var creditFooterText: TextView
 
     // Hotspot Page 0: Centered Balanced QR + Clean SSID (hides DIRECT-xx-) + Pencil Edit
@@ -155,6 +161,15 @@ class FloatingWidgetService : Service() {
             return
         }
         createWidgetView()
+        DonateReminderManager.ensureInitialized(this)
+        if (DonateReminderManager.shouldShowPopup(this)) {
+            hasAutoShownDonateThisSession = true
+            rootView?.postDelayed({
+                if (donateOverlayView == null && rootView != null) {
+                    showDonateOverlay()
+                }
+            }, 1200L)
+        }
         stateCollectJob = scope.launch {
             HotspotStore.state.collectLatest { updateStateUi() }
         }
@@ -447,13 +462,25 @@ class FloatingWidgetService : Service() {
         expandedCol.addView(wifiCard)
         expandedCol.addView(hotspotCard)
 
+        // Quick Donate / Support button
+        donateBtn = makeChipButton("☕ โดเนท / สนับสนุน", "#2A1F0A", "#D4AF37", "#FDE68A", 11.5f) {
+            showDonateOverlay()
+        }.apply {
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        expandedCol.addView(donateBtn)
+
         // Subtle creator credit footer
         creditFooterText = TextView(this).apply {
-            text = "BYD Smart Hotspot v3.2.0 • Created by P.ARTIT"
+            text = "BYD Smart Hotspot v3.3.0 • Created by P.ARTIT"
             textSize = 10.5f
             setTextColor(Color.parseColor("#94A3B8"))
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, dp(8), 0, dp(2))
+            setPadding(0, dp(6), 0, dp(2))
         }
         expandedCol.addView(creditFooterText)
 
@@ -1150,6 +1177,199 @@ class FloatingWidgetService : Service() {
         dialogOverlayView = null
     }
 
+    private fun showDonateOverlay() {
+        dismissDonateOverlay()
+        val th = isTh()
+        val deviceId = DonateReminderManager.getDeviceId(this)
+        val statusTextStr = DonateReminderManager.getStatusBadge(this, th)
+
+        val lp = WindowManager.LayoutParams(
+            dp(316),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayLayoutType(),
+            WindowManager.LayoutParams.FLAG_DIM_BEHIND,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.CENTER
+            dimAmount = 0.65f
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = gradientPillDrawable("#FA081020", "#FA111C33", "#E2B857", 22)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+
+        card.addView(TextView(this).apply {
+            text = if (th) "☕ สนับสนุนผู้พัฒนา P.ARTIT" else "☕ Support P.ARTIT"
+            textSize = 16.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#FDE68A"))
+            gravity = Gravity.CENTER
+        })
+
+        card.addView(TextView(this).apply {
+            text = if (th) {
+                "ใช้งานได้ฟรีต่อเนื่อง • หากชอบแอปนี้\nช่วยโดเนทขั้นต่ำ 9 บาทเพื่อซ่อนแจ้งเตือน 1 เดือน"
+            } else {
+                "Free to use • Enjoying the app?\nDonate min. 9 THB to hide reminders for 1 month"
+            }
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(10))
+        })
+
+        val qrFrame = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = pillDrawable("#FFFFFF", "#E2B857", 2, 14)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        val qrImg = ImageView(this).apply {
+            setImageResource(R.drawable.qr_donate_promptpay)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            adjustViewBounds = true
+            layoutParams = LinearLayout.LayoutParams(dp(172), dp(172))
+        }
+        qrFrame.addView(qrImg)
+        card.addView(qrFrame)
+
+        card.addView(TextView(this).apply {
+            text = if (th) "โดเนทขั้นต่ำ 9 บาท • PromptPay xxx-xxx-7754" else "Min. 9 THB • PromptPay xxx-xxx-7754"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#FDE68A"))
+            background = pillDrawable("#2A1F0A", "#D4AF37", 1, 10)
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        })
+
+        card.addView(TextView(this).apply {
+            text = "ID: $deviceId\n$statusTextStr"
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#67E8F9"))
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, dp(10))
+        })
+
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val skipBtn = makeChipButton(
+            if (th) "ไว้คราวหน้า (อีก 7 วัน)" else "Later (7 days)",
+            "#1E293B",
+            "#475569",
+            "#E2E8F0",
+            12f
+        ) {
+            DonateReminderManager.defer7Days(this@FloatingWidgetService)
+            dismissDonateOverlay()
+            Toast.makeText(
+                this@FloatingWidgetService,
+                if (th) "ซ่อนแจ้งเตือนอีก 7 วัน" else "Reminder deferred for 7 days",
+                Toast.LENGTH_SHORT
+            ).show()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+        }
+
+        val unlockBtn = makeChipButton(
+            if (th) "โดเนทแล้ว • ใส่รหัส" else "Paid • Enter Code",
+            "#E2B857",
+            "#FDE68A",
+            "#050914",
+            12f
+        ) {
+            dismissDonateOverlay()
+            showUnlockCodeOverlay()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        actionRow.addView(skipBtn)
+        actionRow.addView(unlockBtn)
+        card.addView(actionRow)
+
+        val lineBtn = makeChipButton(
+            if (th) "💬 LINE OpenChat (แจ้งสลิป / สอบถาม)" else "💬 LINE OpenChat (Support)",
+            "#064E3B",
+            "#06C755",
+            "#A7F3D0",
+            11.5f
+        ) {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(DonateReminderManager.LINE_OPENCHAT_URL)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val opened = runCatching { startActivity(intent); true }.getOrDefault(false)
+            if (!opened) {
+                Toast.makeText(
+                    this@FloatingWidgetService,
+                    if (th) "เปิด LINE ไม่ได้ • ค้นหากลุ่ม BYD Smart Hotspot ใน LINE" else "Could not open LINE • Search 'BYD Smart Hotspot'",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        card.addView(lineBtn)
+
+        donateOverlayView = card
+        runCatching { windowManager?.addView(card, lp) }
+    }
+
+    private fun showUnlockCodeOverlay() {
+        val th = isTh()
+        val deviceId = DonateReminderManager.getDeviceId(this)
+        showTextInputOverlay(
+            title = if (th) "ใส่รหัสปลดล็อก (1 เดือน)" else "Enter 1-Month Unlock Code",
+            subtitle = if (th) {
+                "ID เครื่อง: $deviceId\nส่งสลิปพร้อม ID ใน LINE OpenChat เพื่อรับรหัส 8 ตัว"
+            } else {
+                "Device ID: $deviceId\nSend receipt + ID in LINE OpenChat for your 8-char code"
+            },
+            initialText = "",
+            hintText = if (th) "เช่น A1B2C3D4" else "e.g. A1B2C3D4",
+            saveLabel = if (th) "ยืนยันรหัส" else "Verify",
+            cancelLabel = if (th) "ยกเลิก" else "Cancel"
+        ) { entered ->
+            val ok = DonateReminderManager.verifyAndUnlock30Days(this@FloatingWidgetService, entered)
+            if (ok) {
+                Toast.makeText(
+                    this@FloatingWidgetService,
+                    if (th) "ขอบคุณที่สนับสนุน! ซ่อนแจ้งเตือน 30 วัน" else "Thank you! Reminders hidden for 30 days",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                Toast.makeText(
+                    this@FloatingWidgetService,
+                    if (th) "รหัสไม่ถูกต้องหรือถูกใช้งานแล้ว" else "Invalid or already used unlock code",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun dismissDonateOverlay() {
+        donateOverlayView?.let { runCatching { windowManager?.removeView(it) } }
+        donateOverlayView = null
+    }
+
     private fun selectActiveTab(tab: Int) {
         activeTab = tab
         btCard.visibility = if (tab == 0) View.VISIBLE else View.GONE
@@ -1240,6 +1460,10 @@ class FloatingWidgetService : Service() {
         expandedCol.visibility = if (expanded) View.VISIBLE else View.GONE
         expandToggleBtn.setImageResource(if (expanded) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down)
         refreshLayout()
+        if (expanded && !hasAutoShownDonateThisSession && DonateReminderManager.shouldShowPopup(this)) {
+            hasAutoShownDonateThisSession = true
+            showDonateOverlay()
+        }
     }
 
     private fun updateStateUi() {
@@ -1268,6 +1492,7 @@ class FloatingWidgetService : Service() {
         dot0.text = "QR"
         dot1.text = if (th) "สถิติข้อมูล" else "Usage"
         dot2.text = if (th) "อุปกรณ์" else "Devices"
+        donateBtn.text = if (th) "☕ โดเนท / สนับสนุน" else "☕ Donate / Support"
 
         when {
             s.isTogglingHotspot -> {
@@ -1437,6 +1662,7 @@ class FloatingWidgetService : Service() {
         stateCollectJob?.cancel()
         telemetryCollectJob?.cancel()
         dismissDialogOverlay()
+        dismissDonateOverlay()
         rootView?.let { runCatching { windowManager?.removeView(it) } }
         super.onDestroy()
     }
