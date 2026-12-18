@@ -258,11 +258,14 @@ class FloatingWidgetService : Service() {
                     if (abs(dx) > 6 || abs(dy) > 6) moved = true
                     lp.x = initialX + dx
                     lp.y = initialY + dy
+                    clampPositionToScreen(lp, rootView)
                     runCatching { windowManager?.updateViewLayout(rootView, lp) }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
                     if (moved) {
+                        clampPositionToScreen(lp, rootView)
+                        runCatching { windowManager?.updateViewLayout(rootView, lp) }
                         HotspotStore.saveWidgetPosition(this@FloatingWidgetService, lp.x, lp.y)
                     } else {
                         onClick?.invoke()
@@ -280,8 +283,7 @@ class FloatingWidgetService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayLayoutType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -461,7 +463,18 @@ class FloatingWidgetService : Service() {
         rootView = root
         selectActiveTab(2)
         selectHotspotPage(0)
+        clampPositionToScreen(lp, root)
         runCatching { windowManager?.addView(root, lp) }
+        root.post {
+            val curLp = params ?: return@post
+            val oldX = curLp.x
+            val oldY = curLp.y
+            clampPositionToScreen(curLp, root)
+            if (curLp.x != oldX || curLp.y != oldY) {
+                runCatching { windowManager?.updateViewLayout(root, curLp) }
+                HotspotStore.saveWidgetPosition(this@FloatingWidgetService, curLp.x, curLp.y)
+            }
+        }
     }
 
     private fun buildBluetoothSubCard(): LinearLayout {
@@ -1173,11 +1186,52 @@ class FloatingWidgetService : Service() {
         refreshLayout()
     }
 
+    private fun clampPositionToScreen(lp: WindowManager.LayoutParams, view: View?) {
+        val dm = resources.displayMetrics
+        val screenW = dm.widthPixels.coerceAtLeast(1)
+        val screenH = dm.heightPixels.coerceAtLeast(1)
+
+        var viewW = view?.width ?: 0
+        var viewH = view?.height ?: 0
+        if (view != null && (viewW <= 0 || viewH <= 0)) {
+            runCatching {
+                val wSpec = View.MeasureSpec.makeMeasureSpec(screenW, View.MeasureSpec.AT_MOST)
+                val hSpec = View.MeasureSpec.makeMeasureSpec(screenH, View.MeasureSpec.AT_MOST)
+                view.measure(wSpec, hSpec)
+                viewW = view.measuredWidth
+                viewH = view.measuredHeight
+            }
+        }
+        if (viewW <= 0) viewW = if (expanded) dp(348) else dp(220)
+        if (viewH <= 0) viewH = if (expanded) dp(420) else dp(64)
+
+        val marginX = dp(8)
+        val marginTop = dp(8)
+        val marginBottom = dp(12)
+
+        val maxX = (screenW - viewW - marginX).coerceAtLeast(marginX)
+        val maxY = (screenH - viewH - marginBottom).coerceAtLeast(marginTop)
+
+        lp.x = lp.x.coerceIn(marginX, maxX)
+        lp.y = lp.y.coerceIn(marginTop, maxY)
+    }
+
     private fun refreshLayout() {
         val root = rootView
         val lp = params
         if (root != null && lp != null) {
+            clampPositionToScreen(lp, root)
             runCatching { windowManager?.updateViewLayout(root, lp) }
+            root.post {
+                val curLp = params ?: return@post
+                val oldX = curLp.x
+                val oldY = curLp.y
+                clampPositionToScreen(curLp, root)
+                if (curLp.x != oldX || curLp.y != oldY) {
+                    runCatching { windowManager?.updateViewLayout(root, curLp) }
+                    HotspotStore.saveWidgetPosition(this@FloatingWidgetService, curLp.x, curLp.y)
+                }
+            }
         }
     }
 
