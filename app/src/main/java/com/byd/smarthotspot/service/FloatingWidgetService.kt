@@ -66,6 +66,7 @@ class FloatingWidgetService : Service() {
     private lateinit var statusText: TextView
     private lateinit var metaText: TextView
     private lateinit var quickPowerBtn: ImageView
+    private lateinit var hideWidgetBtn: ImageView
     private lateinit var expandToggleBtn: ImageView
 
     // Top 3-mode selector + TH/EN toggle inside expanded card
@@ -384,9 +385,23 @@ class FloatingWidgetService : Service() {
             setOnClickListener { toggleExpanded() }
         }
 
+        hideWidgetBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_hide_eye)
+            setColorFilter(Color.parseColor("#CBD5E1"))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            background = pillDrawable("#162036", "#475569", 1, 15)
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply {
+                marginEnd = dp(6)
+            }
+            contentDescription = "Hide floating widget"
+            setOnClickListener { hideOverlayKeepBackground() }
+        }
+
         compactRow.addView(grip)
         compactRow.addView(quickPowerBtn)
         compactRow.addView(infoCol)
+        compactRow.addView(hideWidgetBtn)
         compactRow.addView(expandToggleBtn)
         attachDragListener(compactRow) { toggleExpanded() }
 
@@ -476,7 +491,7 @@ class FloatingWidgetService : Service() {
 
         // Subtle creator credit footer
         creditFooterText = TextView(this).apply {
-            text = "BYD Smart Hotspot v3.3.0 • Created by P.ARTIT"
+            text = "BYD Smart Hotspot v3.3.1 • Created by P.ARTIT"
             textSize = 10.5f
             setTextColor(Color.parseColor("#94A3B8"))
             gravity = Gravity.CENTER_HORIZONTAL
@@ -1453,6 +1468,18 @@ class FloatingWidgetService : Service() {
                 }
             }
         }
+    }
+
+    private fun hideOverlayKeepBackground() {
+        val th = isTh()
+        HotspotStore.update { it.copy(floatingWidgetEnabled = false) }
+        HotspotStore.savePrefs(this)
+        Toast.makeText(
+            this,
+            if (th) "ซ่อนปุ่มลอยแล้ว • แตะไอคอนแอปหรือแจ้งเตือนเพื่อเรียกคืน" else "Overlay hidden • Tap app icon or notification to restore",
+            Toast.LENGTH_LONG
+        ).show()
+        stopSelf()
     }
 
     private fun toggleExpanded() {

@@ -44,6 +44,8 @@ class MainActivity : Activity() {
             return
         }
 
+        HotspotStore.update { it.copy(floatingWidgetEnabled = true) }
+        HotspotStore.savePrefs(this)
         FloatingWidgetService.start(this, expand = true)
 
         // Ensure Location + Background Location permissions are granted for Android 10 Wi-Fi Direct / SSID
