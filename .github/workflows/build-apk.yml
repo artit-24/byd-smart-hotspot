@@ -55,11 +55,7 @@ jobs:
         with:
           tag_name: v${{ steps.ver.outputs.version }}
           name: BYD Smart Hotspot v${{ steps.ver.outputs.version }}
-          body: |
-            ดาวน์โหลดไฟล์ติดตั้ง **BYD Smart Hotspot v${{ steps.ver.outputs.version }}** สำหรับจอรถ BYD (DiLink 3.0 / Android 10+)
-            - รองรับสแกน QR ต่อ Wi-Fi Hotspot ได้ทันที (ไม่ต้องตั้งค่าพร็อกซี่)
-            - ควบคุมบลูทูธ, Wi-Fi (ตัดการเชื่อมต่อชั่วคราวได้), สถิติเน็ต และอุปกรณ์ในป๊อปอัปเดียว
-            - กลุ่ม LINE OpenChat: https://line.me/ti/g2/BfC3RcJ534_DymvxybFsgyGkmiW3jZyIyST1cQ?utm_source=invitation&utm_medium=link_copy&utm_campaign=default
+          body_path: RELEASE_NOTES.md
           files: |
             app/build/outputs/apk/release/BYD Smart Hotspot v${{ steps.ver.outputs.version }}.apk
           draft: false
