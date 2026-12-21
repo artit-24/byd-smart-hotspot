@@ -13,7 +13,7 @@ import kotlin.random.Random
 /**
  * Manages the friendly 7-day reminder / 1-month (30-day) donate unlock cycle.
  * - First install (or reinstall after uninstall): 7 days before the first donate popup.
- * - Every 7 days: shows a skippable PromptPay donate popup (min. 9 THB).
+ * - Every 7 days: shows a skippable PromptPay donate popup (voluntary amount).
  * - Valid unlock code bound to Device ID + month: hides popup for 30 days (1 month),
  *   then automatically resumes the 7-day reminder cycle.
  */

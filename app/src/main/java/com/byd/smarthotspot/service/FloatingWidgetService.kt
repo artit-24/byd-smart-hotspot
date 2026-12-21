@@ -1226,9 +1226,9 @@ class FloatingWidgetService : Service() {
 
         card.addView(TextView(this).apply {
             text = if (th) {
-                "ใช้งานได้ฟรีต่อเนื่อง • หากชอบแอปนี้\nช่วยโดเนทขั้นต่ำ 9 บาทเพื่อซ่อนแจ้งเตือน 1 เดือน"
+                "ใช้งานได้ฟรีต่อเนื่อง • หากชอบแอปนี้\nสนับสนุนผู้พัฒนาตามศรัทธาเพื่อซ่อนแจ้งเตือน 1 เดือน"
             } else {
-                "Free to use • Enjoying the app?\nDonate min. 9 THB to hide reminders for 1 month"
+                "Free to use • Enjoying the app?\nVoluntary support hides reminders for 1 month"
             }
             textSize = 11.5f
             setTextColor(Color.parseColor("#CBD5E1"))
@@ -1252,7 +1252,7 @@ class FloatingWidgetService : Service() {
         card.addView(qrFrame)
 
         card.addView(TextView(this).apply {
-            text = if (th) "โดเนทขั้นต่ำ 9 บาท • PromptPay xxx-xxx-7754" else "Min. 9 THB • PromptPay xxx-xxx-7754"
+            text = if (th) "สนับสนุนผู้พัฒนาตามศรัทธา • PromptPay xxx-xxx-7754" else "Voluntary Support • PromptPay xxx-xxx-7754"
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#FDE68A"))
