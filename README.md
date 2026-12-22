@@ -1,4 +1,4 @@
-# BYD Smart Hotspot (Android Project)
+# BYD Smart Hotspot
 
 แอปปล่อยสัญญาณ Wi-Fi Hotspot สำหรับรถ **BYD ATTO 3** และรุ่นอื่นๆ ที่ใช้ระบบ DiLink (Android)
 
