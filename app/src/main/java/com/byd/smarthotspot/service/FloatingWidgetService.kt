@@ -19,6 +19,8 @@ import android.view.WindowManager
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.byd.smarthotspot.R
@@ -30,6 +32,8 @@ import com.byd.smarthotspot.model.daysSince
 import com.byd.smarthotspot.model.formatBytes
 import com.byd.smarthotspot.model.formatSpeed
 import com.byd.smarthotspot.util.AdbHotspotBridge
+import com.byd.smarthotspot.util.AppUpdateInfo
+import com.byd.smarthotspot.util.AppUpdateManager
 import com.byd.smarthotspot.util.DonateReminderManager
 import com.byd.smarthotspot.util.QrCodeHelper
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +50,7 @@ class FloatingWidgetService : Service() {
     private var rootView: LinearLayout? = null
     private var dialogOverlayView: LinearLayout? = null
     private var donateOverlayView: LinearLayout? = null
+    private var updateOverlayView: LinearLayout? = null
     private var hasAutoShownDonateThisSession = false
     private var params: WindowManager.LayoutParams? = null
     private var expanded = false
@@ -107,6 +112,7 @@ class FloatingWidgetService : Service() {
     private lateinit var dot2: TextView
     private lateinit var hsFooterText: TextView
     private lateinit var donateBtn: TextView
+    private lateinit var checkUpdateBtn: TextView
     private lateinit var creditFooterText: TextView
 
     // Hotspot Page 0: Centered Balanced QR + Clean SSID (hides DIRECT-xx-) + Pencil Edit
@@ -171,6 +177,15 @@ class FloatingWidgetService : Service() {
                 }
             }, 1200L)
         }
+        rootView?.postDelayed({
+            if (rootView != null && updateOverlayView == null && donateOverlayView == null) {
+                AppUpdateManager.checkForUpdate(this, force = false) { info, _ ->
+                    if (info != null && rootView != null && updateOverlayView == null && donateOverlayView == null) {
+                        showUpdateOverlay(info)
+                    }
+                }
+            }
+        }, 4500L)
         stateCollectJob = scope.launch {
             HotspotStore.state.collectLatest { updateStateUi() }
         }
@@ -477,21 +492,35 @@ class FloatingWidgetService : Service() {
         expandedCol.addView(wifiCard)
         expandedCol.addView(hotspotCard)
 
-        // Quick Donate / Support button
-        donateBtn = makeChipButton("☕ โดเนท / สนับสนุน", "#2A1F0A", "#D4AF37", "#FDE68A", 11.5f) {
-            showDonateOverlay()
-        }.apply {
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+        // Quick action row: Donate & Check Update
+        val bottomActionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(8) }
         }
-        expandedCol.addView(donateBtn)
+        donateBtn = makeChipButton("☕ โดเนท", "#2A1F0A", "#D4AF37", "#FDE68A", 11.5f) {
+            showDonateOverlay()
+        }.apply {
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+        }
+        checkUpdateBtn = makeChipButton("🔄 เช็กอัปเดต", "#0B243A", "#00E5FF", "#67E8F9", 11.5f) {
+            triggerManualUpdateCheck()
+        }.apply {
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        bottomActionRow.addView(donateBtn)
+        bottomActionRow.addView(checkUpdateBtn)
+        expandedCol.addView(bottomActionRow)
 
         // Subtle creator credit footer
         creditFooterText = TextView(this).apply {
-            text = "BYD Smart Hotspot v3.3.1 • Created by P.ARTIT"
+            text = "BYD Smart Hotspot v3.3.2 • Created by P.ARTIT"
             textSize = 10.5f
             setTextColor(Color.parseColor("#94A3B8"))
             gravity = Gravity.CENTER_HORIZONTAL
@@ -1384,6 +1413,231 @@ class FloatingWidgetService : Service() {
         donateOverlayView?.let { runCatching { windowManager?.removeView(it) } }
         donateOverlayView = null
     }
+    private fun triggerManualUpdateCheck() {
+        val th = isTh()
+        Toast.makeText(
+            this,
+            if (th) "กำลังตรวจสอบเวอร์ชันล่าสุด..." else "Checking for updates...",
+            Toast.LENGTH_SHORT
+        ).show()
+        AppUpdateManager.checkForUpdate(this, force = true) { info, error ->
+            when {
+                error != null -> Toast.makeText(
+                    this,
+                    if (th) "ตรวจสอบอัปเดตไม่สำเร็จ ($error)" else "Update check failed ($error)",
+                    Toast.LENGTH_SHORT
+                ).show()
+                info != null -> showUpdateOverlay(info)
+                else -> Toast.makeText(
+                    this,
+                    if (th) "ใช้งานเวอร์ชันล่าสุดอยู่แล้ว (v${AppUpdateManager.getCurrentVersionName(this)})" else "You're on the latest version (v${AppUpdateManager.getCurrentVersionName(this)})",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun showUpdateOverlay(info: AppUpdateInfo) {
+        dismissUpdateOverlay()
+        val th = isTh()
+
+        val lp = WindowManager.LayoutParams(
+            dp(320),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayLayoutType(),
+            WindowManager.LayoutParams.FLAG_DIM_BEHIND,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.CENTER
+            dimAmount = 0.65f
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = gradientPillDrawable("#FA081020", "#FA111C33", "#E2B857", 22)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+
+        card.addView(TextView(this).apply {
+            text = if (th) "พบเวอร์ชันใหม่ ${info.tagName}" else "Update Available: ${info.tagName}"
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#FDE68A"))
+        })
+
+        val sizeMb = if (info.apkSizeBytes > 0L) String.format("%.2f MB", info.apkSizeBytes / 1048576.0) else ""
+        card.addView(TextView(this).apply {
+            text = if (th) {
+                "เวอร์ชันปัจจุบัน v${AppUpdateManager.getCurrentVersionName(this@FloatingWidgetService)}${if (sizeMb.isNotEmpty()) " • ขนาดไฟล์ $sizeMb" else ""}"
+            } else {
+                "Current v${AppUpdateManager.getCurrentVersionName(this@FloatingWidgetService)}${if (sizeMb.isNotEmpty()) " • $sizeMb" else ""}"
+            }
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#67E8F9"))
+            setPadding(0, dp(2), 0, dp(10))
+        })
+
+        val notesScroll = ScrollView(this).apply {
+            background = pillDrawable("#111D30", "#2A446B", 1, 12)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(120)
+            ).apply { bottomMargin = dp(12) }
+        }
+        notesScroll.addView(TextView(this).apply {
+            text = info.releaseNotes.ifBlank {
+                if (th) "ปรับปรุงประสิทธิภาพและความเสถียร" else "Performance and stability improvements"
+            }
+            textSize = 12f
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        })
+        card.addView(notesScroll)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val laterBtn = makeChipButton(
+            if (th) "ไว้ทีหลัง" else "Later",
+            "#1E293B",
+            "#475569",
+            "#E2E8F0",
+            12.5f
+        ) {
+            AppUpdateManager.skipVersion(this@FloatingWidgetService, info.versionName)
+            dismissUpdateOverlay()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+        }
+        val updateBtn = makeChipButton(
+            if (th) "อัปเดตเลย" else "Update Now",
+            "#E2B857",
+            "#FDE68A",
+            "#050914",
+            12.5f
+        ) {
+            if (!AppUpdateManager.canInstallPackages(this@FloatingWidgetService)) {
+                Toast.makeText(
+                    this@FloatingWidgetService,
+                    if (th) "กรุณากดอนุญาตติดตั้งแอปจากแหล่งนี้ แล้วกดอัปเดตอีกครั้ง" else "Allow installing from this source, then tap Update again",
+                    Toast.LENGTH_LONG
+                ).show()
+                AppUpdateManager.openInstallPermissionSettings(this@FloatingWidgetService)
+            } else {
+                startDownloadOverlay(info)
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        btnRow.addView(laterBtn)
+        btnRow.addView(updateBtn)
+        card.addView(btnRow)
+
+        updateOverlayView = card
+        runCatching { windowManager?.addView(card, lp) }
+    }
+
+    private fun startDownloadOverlay(info: AppUpdateInfo) {
+        dismissUpdateOverlay()
+        val th = isTh()
+
+        val lp = WindowManager.LayoutParams(
+            dp(316),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayLayoutType(),
+            WindowManager.LayoutParams.FLAG_DIM_BEHIND,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.CENTER
+            dimAmount = 0.65f
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = gradientPillDrawable("#FA081020", "#FA111C33", "#00E5FF", 22)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+
+        card.addView(TextView(this).apply {
+            text = if (th) "กำลังดาวน์โหลดอัปเดต..." else "Downloading Update..."
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+        })
+
+        val subText = TextView(this).apply {
+            text = info.apkName
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setPadding(0, dp(2), 0, dp(12))
+        }
+        card.addView(subText)
+
+        val pctText = TextView(this).apply {
+            text = "0%"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#00E5FF"))
+            gravity = Gravity.END
+            setPadding(0, 0, 0, dp(6))
+        }
+        card.addView(pctText)
+
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(10)
+            ).apply { bottomMargin = dp(10) }
+        }
+        card.addView(progressBar)
+
+        val statusLine = TextView(this).apply {
+            text = if (th) "กรุณารอสักครู่ เมื่อเสร็จจะเปิดหน้าติดตั้งอัตโนมัติ" else "Please wait, installer will open automatically"
+            textSize = 11f
+            setTextColor(Color.parseColor("#94A3B8"))
+        }
+        card.addView(statusLine)
+
+        updateOverlayView = card
+        runCatching { windowManager?.addView(card, lp) }
+
+        AppUpdateManager.downloadAndInstall(
+            context = this,
+            info = info,
+            onProgress = { pct, readBytes, totalBytes ->
+                progressBar.progress = pct
+                pctText.text = "$pct%"
+                if (totalBytes > 0L) {
+                    subText.text = "${info.apkName} • ${String.format("%.1f / %.1f MB", readBytes / 1048576.0, totalBytes / 1048576.0)}"
+                }
+            },
+            onComplete = {
+                dismissUpdateOverlay()
+            },
+            onError = { err ->
+                dismissUpdateOverlay()
+                Toast.makeText(
+                    this,
+                    if (th) "ดาวน์โหลดไม่สำเร็จ ($err)" else "Download failed ($err)",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        )
+    }
+
+    private fun dismissUpdateOverlay() {
+        updateOverlayView?.let { runCatching { windowManager?.removeView(it) } }
+        updateOverlayView = null
+    }
 
     private fun selectActiveTab(tab: Int) {
         activeTab = tab
@@ -1519,7 +1773,8 @@ class FloatingWidgetService : Service() {
         dot0.text = "QR"
         dot1.text = if (th) "สถิติข้อมูล" else "Usage"
         dot2.text = if (th) "อุปกรณ์" else "Devices"
-        donateBtn.text = if (th) "☕ โดเนท / สนับสนุน" else "☕ Donate / Support"
+        donateBtn.text = if (th) "☕ โดเนท" else "☕ Donate"
+        checkUpdateBtn.text = if (th) "🔄 เช็กอัปเดต" else "🔄 Update"
 
         when {
             s.isTogglingHotspot -> {
@@ -1690,6 +1945,7 @@ class FloatingWidgetService : Service() {
         telemetryCollectJob?.cancel()
         dismissDialogOverlay()
         dismissDonateOverlay()
+        dismissUpdateOverlay()
         rootView?.let { runCatching { windowManager?.removeView(it) } }
         super.onDestroy()
     }

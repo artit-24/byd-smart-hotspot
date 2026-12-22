@@ -176,7 +176,7 @@
       </div>
       <div class="hero-icon-wrap">
         <img src="assets/icon.png" alt="EV Hotspot Logo" />
-        <div class="version-badge" id="versionBadge">v3.3.1</div>
+        <div class="version-badge" id="versionBadge">v3.3.2</div>
       </div>
     </div>
 
@@ -335,7 +335,7 @@
           });
           const data = list.find(rel => !rel.draft && !rel.prerelease) || list[0];
           const apk = (data.assets || []).find(a => a.name && a.name.toLowerCase().endsWith(".apk"));
-          const ver = data.tag_name || "v3.3.1";
+          const ver = data.tag_name || "v3.3.2";
           versionBadge.textContent = ver;
           if (apk && apk.browser_download_url) {
             downloadBtn.href = apk.browser_download_url;
