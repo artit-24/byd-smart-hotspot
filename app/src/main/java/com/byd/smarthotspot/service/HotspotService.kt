@@ -17,6 +17,7 @@ import com.byd.smarthotspot.model.AppLanguage
 import com.byd.smarthotspot.model.HotspotStore
 import com.byd.smarthotspot.model.formatSpeed
 import com.byd.smarthotspot.util.AdbHotspotBridge
+import com.byd.smarthotspot.util.UsageTelemetryManager
 import com.byd.smarthotspot.util.DirectGroupResult
 import com.byd.smarthotspot.util.WifiDirectHotspotManager
 import kotlinx.coroutines.CompletableDeferred
@@ -85,6 +86,7 @@ class HotspotService : Service() {
         startForeground(NOTIF_ID, buildNotification())
         bootstrapAdbAndOverlay()
         startMonitorLoop()
+        UsageTelemetryManager.pingIfNeeded(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

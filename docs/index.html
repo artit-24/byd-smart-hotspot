@@ -269,7 +269,8 @@
     </section>
 
     <footer>
-      BYD Smart Hotspot • Created by P.ARTIT • Free GitHub Pages Download Portal
+      BYD Smart Hotspot • Created by P.ARTIT • Free GitHub Pages Download Portal<br />
+      <span data-th="เก็บเฉพาะสถิติทางเทคนิคไม่ระบุตัวตน (ไม่เก็บพิกัด เบอร์โทร หรือรหัสผ่าน Wi-Fi)" data-en="Collects only anonymous technical stats (no GPS, phone number, or Wi-Fi password).">เก็บเฉพาะสถิติทางเทคนิคไม่ระบุตัวตน (ไม่เก็บพิกัด เบอร์โทร หรือรหัสผ่าน Wi-Fi)</span>
     </footer>
   </div>
 
@@ -320,17 +321,33 @@
     if (repo) {
       const releasesPage = `https://github.com/${repo}/releases/latest`;
       downloadBtn.href = releasesPage;
-      fetch(`https://api.github.com/repos/${repo}/releases/latest`)
+      fetch(`https://api.github.com/repos/${repo}/releases?per_page=100`)
         .then(r => r.ok ? r.json() : Promise.reject(new Error("no release")))
-        .then(data => {
+        .then(list => {
+          if (!Array.isArray(list) || !list.length) throw new Error("empty");
+          let totalDownloads = 0;
+          list.forEach(rel => {
+            (rel.assets || []).forEach(a => {
+              if (a.name && a.name.toLowerCase().endsWith(".apk")) {
+                totalDownloads += Number(a.download_count || 0);
+              }
+            });
+          });
+          const data = list.find(rel => !rel.draft && !rel.prerelease) || list[0];
           const apk = (data.assets || []).find(a => a.name && a.name.toLowerCase().endsWith(".apk"));
           const ver = data.tag_name || "v3.3.1";
           versionBadge.textContent = ver;
           if (apk && apk.browser_download_url) {
             downloadBtn.href = apk.browser_download_url;
-            releaseMeta.textContent = `${apk.name} • ${(apk.size / 1024 / 1024).toFixed(2)} MB`;
+            const latestDl = Number(apk.download_count || 0).toLocaleString();
+            const totalDl = totalDownloads.toLocaleString();
+            releaseMeta.textContent = lang === "th"
+              ? `${apk.name} • ${(apk.size / 1024 / 1024).toFixed(2)} MB • ดาวน์โหลดแล้ว ${totalDl} ครั้ง (เวอร์ชันนี้ ${latestDl})`
+              : `${apk.name} • ${(apk.size / 1024 / 1024).toFixed(2)} MB • ${totalDl} total downloads (${latestDl} this version)`;
           } else {
-            releaseMeta.textContent = `Latest release: ${ver}`;
+            releaseMeta.textContent = lang === "th"
+              ? `เวอร์ชันล่าสุด: ${ver} • ดาวน์โหลดรวม ${totalDownloads.toLocaleString()} ครั้ง`
+              : `Latest release: ${ver} • ${totalDownloads.toLocaleString()} total downloads`;
           }
         })
         .catch(() => {
@@ -343,5 +360,7 @@
       releaseMeta.textContent = "Preview mode — set up GitHub Pages to auto-link your latest APK Release.";
     }
   </script>
+  <!-- Private Website Visitor Analytics (GoatCounter — Free, No Cookies) -->
+  <script data-goatcounter="https://byd-hotspot.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
 </body>
 </html>
